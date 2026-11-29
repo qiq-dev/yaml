@@ -48,7 +48,7 @@ database:
 tags: [web, api]
 ```
 
-A value of the wrong type throws `JsonException` with its path, such as `$.database.port: expected int, found a string`. Keys the class doesn't have are ignored. As `json_decode` does for JSON, properties the document doesn't mention are left at zero, false, or null, not at the defaults the class declares.
+A value of the wrong type throws `JsonException` with its path, such as `$.database.port: expected int, found a string`. Keys the class doesn't have are ignored. Properties the document doesn't mention keep the defaults the class declares, such as `public int port = 80;`, from qiq 0.8 on. Before that, `json_decode` left them at zero, false, or null.
 
 ## Reading nodes
 
