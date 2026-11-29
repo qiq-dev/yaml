@@ -6,8 +6,8 @@ Read [YAML](https://yaml.org/) in [qiq](https://qiq-lang.com/): configuration fi
 import yaml_parse_file, Node from "github.com/qiq-dev/yaml";
 
 Node config = yaml_parse_file("config.yaml");
-string host = config->get("database")->get("host")->asString();
-int port = config->find("database.port")->asInt();
+string host = config->get("database")->get("host")->string();
+int port = config->find("database.port")->int();
 ```
 
 ## Install
@@ -16,7 +16,7 @@ int port = config->find("database.port")->asInt();
 qiq get github.com/qiq-dev/yaml
 ```
 
-It needs qiq 0.7 or later.
+It needs qiq 0.8 or later.
 
 ## Into your own classes
 
@@ -48,7 +48,7 @@ database:
 tags: [web, api]
 ```
 
-A value of the wrong type throws `JsonException` with its path, such as `$.database.port: expected int, found a string`. Keys the class doesn't have are ignored. Properties the document doesn't mention keep the defaults the class declares, such as `public int port = 80;`, from qiq 0.8 on. Before that, `json_decode` left them at zero, false, or null.
+A value of the wrong type throws `JsonException` with its path, such as `$.database.port: expected int, found a string`. Keys the class doesn't have are ignored. Properties the document doesn't mention keep the defaults the class declares, such as `public int port = 80;`.
 
 ## Reading nodes
 
@@ -57,7 +57,7 @@ A value of the wrong type throws `JsonException` with its path, such as `$.datab
 | Method | Gives |
 | --- | --- |
 | `type()` | `NodeType::Null`, `Bool`, `Int`, `Float`, `String`, `Sequence`, or `Mapping` |
-| `asString()`, `asInt()`, `asDouble()`, `asBool()` | The scalar. `asString()` gives null for a null, and `asDouble()` accepts an int too |
+| `string()`, `int()`, `double()`, `bool()` | The scalar. `string()` gives null for a null, and `double()` accepts an int too |
 | `text()` | Any scalar as it's written: `0x1F`, `~`, `1.50` |
 | `isNull()`, `isScalar()` | What kind of node it is |
 | `get(key)`, `has(key)`, `keys()`, `entries()` | A mapping's values, in the document's order. `get` returns null for a missing key |

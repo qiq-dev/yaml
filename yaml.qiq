@@ -4,8 +4,8 @@
 //   import yaml_parse_file, Node from "github.com/qiq-dev/yaml";
 //
 //   Node config = yaml_parse_file("config.yaml");
-//   string host = config->get("database")->get("host")->asString();
-//   int port = config->find("database.port")->asInt();
+//   string host = config->get("database")->get("host")->string();
+//   int port = config->find("database.port")->int();
 //
 // To decode into classes, convert the YAML to JSON and let json_decode
 // build and check the types:
@@ -226,7 +226,7 @@ final class Node {
 
     // A string, or null for null. Other scalars throw: read them with their
     // own method, or with text() for the scalar as written.
-    function asString(): string {
+    function string(): string {
         if (this->kind == NodeType::String) {
             return this->written;
         }
@@ -237,7 +237,7 @@ final class Node {
     }
 
     // Any scalar as the document writes it ("0x1F", "~", "yes"); a string's
-    // value, as asString gives it.
+    // value, as string gives it.
     function text(): string {
         if (!this->isScalar()) {
             throw this->wrong("a scalar");
@@ -245,7 +245,7 @@ final class Node {
         return this->written;
     }
 
-    function asInt(): int {
+    function int(): int {
         if (this->kind != NodeType::Int) {
             throw this->wrong("an int");
         }
@@ -253,7 +253,7 @@ final class Node {
     }
 
     // A float, or an int as a double.
-    function asDouble(): double {
+    function double(): double {
         if (this->kind == NodeType::Float) {
             return this->real;
         }
@@ -263,7 +263,7 @@ final class Node {
         throw this->wrong("a number");
     }
 
-    function asBool(): bool {
+    function bool(): bool {
         if (this->kind != NodeType::Bool) {
             throw this->wrong("a bool");
         }
@@ -320,7 +320,7 @@ final class Node {
     function strings(): string[] {
         string[] texts = [];
         foreach (this->items() as item) {
-            array_push(texts, item->asString());
+            array_push(texts, item->string());
         }
         return texts;
     }

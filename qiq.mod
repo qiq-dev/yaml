@@ -1,3 +1,3 @@
 module github.com/qiq-dev/yaml
 
-qiq 0.7
+qiq 0.8

@@ -48,8 +48,8 @@ function test_comments(Test t): void {
 function test_documents(Test t): void {
     Node[] documents = yaml_parse_all("a: 1\n---\nb: 2\n...\n--- third\n");
     t->equal(len(documents), 3);
-    t->equal(documents[1]->get("b")->asInt(), 2);
-    t->equal(documents[2]->asString(), "third");
+    t->equal(documents[1]->get("b")->int(), 2);
+    t->equal(documents[2]->string(), "third");
     t->equal(json("%YAML 1.2\n---\na: 1\n...\n"), "{\"a\":1}");
     t->equal(json("--- |\n  block\n"), "\"block\\n\"");
     t->equal(len(yaml_parse_all("")), 0);
@@ -60,29 +60,29 @@ function test_documents(Test t): void {
 
 function test_core_schema_types(Test t): void {
     Node node = yaml_parse("i: 42\nneg: -7\nplus: +3\nhex: 0x1F\noct: 0o17\nlead: 007\nf: 3.25\nexp: 1.5e3\nhalf: .5\ninf: .inf\nninf: -.Inf\nnan: .NaN\nt: true\nf2: False\nn: null\ntilde: ~\nyes: yes\noff: off\nversion: 1.2.3\nbig: 99999999999999999999\n");
-    t->equal(node->get("i")->asInt(), 42);
-    t->equal(node->get("neg")->asInt(), -7);
-    t->equal(node->get("plus")->asInt(), 3);
-    t->equal(node->get("hex")->asInt(), 31);
-    t->equal(node->get("oct")->asInt(), 15);
-    t->equal(node->get("lead")->asInt(), 7);
-    t->near(node->get("f")->asDouble(), 3.25);
-    t->near(node->get("exp")->asDouble(), 1500.0);
-    t->near(node->get("half")->asDouble(), 0.5);
-    t->equal(node->get("inf")->asDouble(), 1.0 / 0.0);
-    t->equal(node->get("ninf")->asDouble(), -1.0 / 0.0);
+    t->equal(node->get("i")->int(), 42);
+    t->equal(node->get("neg")->int(), -7);
+    t->equal(node->get("plus")->int(), 3);
+    t->equal(node->get("hex")->int(), 31);
+    t->equal(node->get("oct")->int(), 15);
+    t->equal(node->get("lead")->int(), 7);
+    t->near(node->get("f")->double(), 3.25);
+    t->near(node->get("exp")->double(), 1500.0);
+    t->near(node->get("half")->double(), 0.5);
+    t->equal(node->get("inf")->double(), 1.0 / 0.0);
+    t->equal(node->get("ninf")->double(), -1.0 / 0.0);
     t->equal(node->get("nan")->type(), NodeType::Float);
-    t->isTrue(node->get("t")->asBool());
-    t->isFalse(node->get("f2")->asBool());
+    t->isTrue(node->get("t")->bool());
+    t->isFalse(node->get("f2")->bool());
     t->isTrue(node->get("n")->isNull());
     t->isTrue(node->get("tilde")->isNull());
     // YAML 1.2: yes, no, on, and off are strings.
-    t->equal(node->get("yes")->asString(), "yes");
-    t->equal(node->get("off")->asString(), "off");
-    t->equal(node->get("version")->asString(), "1.2.3");
+    t->equal(node->get("yes")->string(), "yes");
+    t->equal(node->get("off")->string(), "off");
+    t->equal(node->get("version")->string(), "1.2.3");
     t->equal(node->get("big")->type(), NodeType::Float);
     // An int is a number too, and text() gives any scalar as written.
-    t->near(node->get("i")->asDouble(), 42.0);
+    t->near(node->get("i")->double(), 42.0);
     t->equal(node->get("hex")->text(), "0x1F");
     t->equal(node->get("tilde")->text(), "~");
 }
@@ -96,38 +96,38 @@ function test_plain_scalars(Test t): void {
 
 function test_quoted_scalars(Test t): void {
     Node node = yaml_parse("a: 'it''s'\nb: \"t\\tn\\n\\u00e9\\x41\\\\\\\"\\/\"\nc: 'multi\n  line\n\n  folded'\nd: \"esc\\\n   aped\"\ne: \"\\U0001F600\"\nf: '42'\n");
-    t->equal(node->get("a")->asString(), "it's");
-    t->equal(node->get("b")->asString(), "t\tn\néA\\\"/");
-    t->equal(node->get("c")->asString(), "multi line\nfolded");
-    t->equal(node->get("d")->asString(), "escaped");
-    t->equal(node->get("e")->asString(), "😀");
+    t->equal(node->get("a")->string(), "it's");
+    t->equal(node->get("b")->string(), "t\tn\néA\\\"/");
+    t->equal(node->get("c")->string(), "multi line\nfolded");
+    t->equal(node->get("d")->string(), "escaped");
+    t->equal(node->get("e")->string(), "😀");
     t->equal(node->get("f")->type(), NodeType::String);
 }
 
 function test_literal_block_scalars(Test t): void {
-    t->equal(yaml_parse("a: |\n  line 1\n  line 2\n\n  line 4\nb: next\n")->get("a")->asString(), "line 1\nline 2\n\nline 4\n");
+    t->equal(yaml_parse("a: |\n  line 1\n  line 2\n\n  line 4\nb: next\n")->get("a")->string(), "line 1\nline 2\n\nline 4\n");
     Node chomped = yaml_parse("strip: |-\n  text\n\nclip: |\n  text\n\nkeep: |+\n  text\n\nend: 1\n");
-    t->equal(chomped->get("strip")->asString(), "text");
-    t->equal(chomped->get("clip")->asString(), "text\n");
-    t->equal(chomped->get("keep")->asString(), "text\n\n");
-    t->equal(yaml_parse("a: |\n  x")->get("a")->asString(), "x");
-    t->equal(yaml_parse("a: |2\n    two more\n  base\n")->get("a")->asString(), "  two more\nbase\n");
-    t->equal(yaml_parse("a: |\n\n  after a blank\n")->get("a")->asString(), "\nafter a blank\n");
-    t->equal(yaml_parse("- |\n  one\n- two\n")->at(0)->asString(), "one\n");
-    t->equal(yaml_parse("a: |\n  keeps   spaces  # and this\n")->get("a")->asString(), "keeps   spaces  # and this\n");
+    t->equal(chomped->get("strip")->string(), "text");
+    t->equal(chomped->get("clip")->string(), "text\n");
+    t->equal(chomped->get("keep")->string(), "text\n\n");
+    t->equal(yaml_parse("a: |\n  x")->get("a")->string(), "x");
+    t->equal(yaml_parse("a: |2\n    two more\n  base\n")->get("a")->string(), "  two more\nbase\n");
+    t->equal(yaml_parse("a: |\n\n  after a blank\n")->get("a")->string(), "\nafter a blank\n");
+    t->equal(yaml_parse("- |\n  one\n- two\n")->at(0)->string(), "one\n");
+    t->equal(yaml_parse("a: |\n  keeps   spaces  # and this\n")->get("a")->string(), "keeps   spaces  # and this\n");
 }
 
 function test_folded_block_scalars(Test t): void {
-    t->equal(yaml_parse("a: >\n  folded\n  text\n\n  new paragraph\n")->get("a")->asString(), "folded text\nnew paragraph\n");
-    t->equal(yaml_parse("a: >\n  one\n    indented\n  three\n")->get("a")->asString(), "one\n  indented\nthree\n");
-    t->equal(yaml_parse("a: >-\n  x\n  y\n")->get("a")->asString(), "x y");
+    t->equal(yaml_parse("a: >\n  folded\n  text\n\n  new paragraph\n")->get("a")->string(), "folded text\nnew paragraph\n");
+    t->equal(yaml_parse("a: >\n  one\n    indented\n  three\n")->get("a")->string(), "one\n  indented\nthree\n");
+    t->equal(yaml_parse("a: >-\n  x\n  y\n")->get("a")->string(), "x y");
 }
 
 // --- Anchors, merges, and tags
 
 function test_anchors_and_aliases(Test t): void {
     Node node = yaml_parse("base: &b\n  x: 1\nother: *b\nlist:\n  - &item one\n  - *item\n");
-    t->equal(node->get("other")->get("x")->asInt(), 1);
+    t->equal(node->get("other")->get("x")->int(), 1);
     t->equal(node->get("list")->strings(), ["one", "one"]);
     t->isTrue(node->get("base") == node->get("other"));
     t->equal(json("a: &v hi\nb: [*v, *v]\n"), "{\"a\":\"hi\",\"b\":[\"hi\",\"hi\"]}");
@@ -142,16 +142,16 @@ function test_merge_keys(Test t): void {
 
 function test_tags(Test t): void {
     Node node = yaml_parse("a: !!str 42\nb: !!int '7'\nc: !!float 1\nd: !!bool 'true'\ne: !Ref value\nf: !!null ''\ng: ! 12\nh: !<tag:yaml.org,2002:str> 5\n");
-    t->equal(node->get("a")->asString(), "42");
+    t->equal(node->get("a")->string(), "42");
     t->equal(node->get("a")->tag(), "!!str");
-    t->equal(node->get("b")->asInt(), 7);
-    t->near(node->get("c")->asDouble(), 1.0);
-    t->isTrue(node->get("d")->asBool());
-    t->equal(node->get("e")->asString(), "value");
+    t->equal(node->get("b")->int(), 7);
+    t->near(node->get("c")->double(), 1.0);
+    t->isTrue(node->get("d")->bool());
+    t->equal(node->get("e")->string(), "value");
     t->equal(node->get("e")->tag(), "!Ref");
     t->isTrue(node->get("f")->isNull());
-    t->equal(node->get("g")->asString(), "12");
-    t->equal(node->get("h")->asString(), "5");
+    t->equal(node->get("g")->string(), "12");
+    t->equal(node->get("h")->string(), "5");
     t->equal(node->get("b")->tag(), "!!int");
     t->equal(node->get("i"), null);
     t->equal(yaml_error("a: !!int abc\n"), "line 1, column 10: !!int needs an int, not \"abc\"");
@@ -166,12 +166,12 @@ function test_reading_nodes(Test t): void {
     t->isTrue(config->has("servers"));
     t->isFalse(config->has("missing"));
     t->equal(config->get("missing"), null);
-    t->equal(config->find("database.port")->asInt(), 5432);
-    t->equal(config->find("servers.1.name")->asString(), "b");
+    t->equal(config->find("database.port")->int(), 5432);
+    t->equal(config->find("servers.1.name")->string(), "b");
     t->equal(config->find("servers.9.name"), null);
     t->equal(config->find("database.host.deeper"), null);
     t->equal(config->get("servers")->size(), 2);
-    t->equal(config->get("servers")->at(0)->get("name")->asString(), "a");
+    t->equal(config->get("servers")->at(0)->get("name")->string(), "a");
     t->equal(len(config->entries()), 3);
     // A null is an empty sequence or mapping.
     t->equal(config->get("empty")->size(), 0);
@@ -187,14 +187,14 @@ function test_reading_nodes(Test t): void {
 function test_reading_the_wrong_type(Test t): void {
     Node config = yaml_parse("port: \"5432\"\nlist: [1]\n");
     try {
-        config->get("port")->asInt();
+        config->get("port")->int();
         t->fail("expected YamlException");
     } catch (YamlException e) {
         t->equal(e->getMessage(), "line 1, column 7: expected an int, found a string");
         t->equal(e->line(), 1);
         t->equal(e->column(), 7);
     }
-    t->throws(fn() => config->get("list")->asString(), "YamlException");
+    t->throws(fn() => config->get("list")->string(), "YamlException");
     t->throws(fn() => config->get("list")->get("x"), "YamlException");
     t->throws(fn() => config->get("list")->at(1), "YamlException");
     t->throws(fn() => config->get("port")->items(), "YamlException");
@@ -280,7 +280,7 @@ function test_parse_file(Test t): void {
     }
     file_put_contents(path, "name: fixture\n");
     try {
-        t->equal(yaml_parse_file(path)->get("name")->asString(), "fixture");
+        t->equal(yaml_parse_file(path)->get("name")->string(), "fixture");
     } finally {
         unlink(path);
     }
@@ -305,9 +305,9 @@ services:
 volumes:
   data: {}
 `);
-    t->equal(compose->get("version")->asString(), "3.8");
+    t->equal(compose->get("version")->string(), "3.8");
     t->equal(compose->find("services.web.ports")->strings(), ["80:80", "443:443"]);
-    t->equal(compose->find("services.web.depends_on.0")->asString(), "db");
+    t->equal(compose->find("services.web.depends_on.0")->string(), "db");
     t->equal(compose->get("services")->keys(), ["web", "db"]);
 }
 
@@ -328,5 +328,5 @@ jobs:
 `);
     // YAML 1.2: the key "on" is a string, not true.
     t->isTrue(workflow->has("on"));
-    t->equal(workflow->find("jobs.build.steps.1.run")->asString(), "echo one\necho two\n");
+    t->equal(workflow->find("jobs.build.steps.1.run")->string(), "echo one\necho two\n");
 }
