@@ -1,5 +1,6 @@
 // YAML for qiq: read YAML 1.2 text, such as a configuration file, into a
-// tree of Nodes, or into your own classes through json_decode.
+// tree of Nodes, or into your own classes through json_decode; and write
+// Nodes, or any value through json_encode, as YAML.
 //
 //   import yaml_parse_file, Node from "github.com/qiq-dev/yaml";
 //
@@ -18,6 +19,12 @@
 // Plain scalars are typed as YAML 1.2's core schema says: true and false
 // are bools, so yes, no, on, and off are strings. Explicit keys ("? ") and
 // keys that are collections aren't supported, and say so.
+//
+// yaml_encode writes a Node (parsed, or built with Node::mapping() and the
+// like) as YAML, and json_to_yaml(json_encode(value)) writes any value:
+//
+//   config->find("server")->set("port", Node::fromInt(8080));
+//   file_put_contents("config.yaml", yaml_encode(config));
 
 import file_get_contents from "std/file";
 
@@ -169,6 +176,84 @@ final class Node {
             array_push(this->order, key);
         }
         this->fields[key] = value;
+    }
+
+    // --- Building and changing documents
+    //
+    // For writing YAML with yaml_encode: a node made here has no line or
+    // column (they're 0).
+    //
+    //   Node config = Node::mapping()
+    //       ->set("name", Node::fromString("app"))
+    //       ->set("ports", Node::sequence()->add(Node::fromInt(80))->add(Node::fromInt(443)));
+
+    static function null(): Node {
+        return Node::__null("null", 0, 0);
+    }
+
+    static function fromString(string value): Node {
+        if (value == null) {
+            return Node::null();
+        }
+        return Node::__string(value, 0, 0);
+    }
+
+    static function fromInt(int value): Node {
+        return Node::__int(value, to_string(value), 0, 0);
+    }
+
+    static function fromDouble(double value): Node {
+        return Node::__float(value, float_text(value), 0, 0);
+    }
+
+    static function fromBool(bool value): Node {
+        return Node::__bool(value, value ? "true" : "false", 0, 0);
+    }
+
+    static function sequence(): Node {
+        return Node::__sequence(0, 0);
+    }
+
+    static function mapping(): Node {
+        return Node::__mapping(0, 0);
+    }
+
+    // Adds `item` at the end of a sequence, and returns the sequence.
+    function add(Node item): Node {
+        if (this->kind != NodeType::Sequence) {
+            throw this->wrong("a sequence");
+        }
+        array_push(this->children, item ?? Node::null());
+        return this;
+    }
+
+    // Sets `key` in a mapping (replacing its value where it is, or adding it
+    // at the end), and returns the mapping.
+    function set(string key, Node value): Node {
+        if (this->kind != NodeType::Mapping) {
+            throw this->wrong("a mapping");
+        }
+        this->__set(key, value ?? Node::null());
+        return this;
+    }
+
+    // Removes `key` from a mapping; whether it was there.
+    function remove(string key): bool {
+        if (this->kind != NodeType::Mapping) {
+            throw this->wrong("a mapping");
+        }
+        if (!map_key_exists(key, this->fields)) {
+            return false;
+        }
+        unset(this->fields[key]);
+        string[] kept = [];
+        foreach (this->order as name) {
+            if (name != key) {
+                array_push(kept, name);
+            }
+        }
+        this->order = kept;
+        return true;
     }
 
     // --- What it is
@@ -494,6 +579,39 @@ function yaml_parse_file(string path): Node {
 //   Config config = json_decode(yaml_to_json(text));
 function yaml_to_json(string text): string {
     return yaml_parse(text)->toJson();
+}
+
+// The node as YAML text, in block style with two-space indentation, ending
+// with a line break. Strings are quoted when they'd otherwise read as
+// something else (true, 42, null, or YAML 1.1's yes and no), and written
+// as literal blocks (|) when they have line breaks. Tags other than the
+// standard ones (!Ref) are kept; comments, anchors, and the original
+// formatting aren't, so an alias is written out again in full.
+function yaml_encode(Node node): string {
+    Writer writer = new Writer();
+    writer->document(node);
+    return writer->text();
+}
+
+// Several documents, separated by --- lines.
+function yaml_encode_all(Node[] documents): string {
+    string[] parts = [];
+    foreach (documents as index => document) {
+        if (index > 0) {
+            array_push(parts, "---\n");
+        }
+        array_push(parts, yaml_encode(document));
+    }
+    return implode("", parts);
+}
+
+// JSON text as YAML: with json_encode, any value of the program as YAML.
+//
+//   string text = json_to_yaml(json_encode(config));
+//
+// A JSON document is YAML 1.2, so this reads it with yaml_parse.
+function json_to_yaml(string json): string {
+    return yaml_encode(yaml_parse(json));
 }
 
 // ---------------------------------------------------------------------------
@@ -1657,11 +1775,11 @@ private final class Parser {
         if (text == "false" || text == "False" || text == "FALSE") {
             return Node::__bool(false, text, line, column);
         }
-        ?int whole = self::parseInt(text);
+        ?int whole = core_int(text);
         if (whole != null) {
             return Node::__int(whole, text, line, column);
         }
-        ?double real = self::parseFloat(text);
+        ?double real = core_float(text);
         if (real != null) {
             return Node::__float(real, text, line, column);
         }
@@ -1721,18 +1839,18 @@ private final class Parser {
             return Node::__bool(lower == "true", text, line, column);
         }
         if (name == "tag:yaml.org,2002:int") {
-            ?int whole = self::parseInt(text);
+            ?int whole = core_int(text);
             if (whole == null) {
                 throw new YamlException(f"{tag} needs an int, not \"{text}\"", line, column);
             }
             return Node::__int(whole, text, line, column);
         }
         if (name == "tag:yaml.org,2002:float") {
-            ?double real = self::parseFloat(text);
+            ?double real = core_float(text);
             if (real != null) {
                 return Node::__float(real, text, line, column);
             }
-            ?int whole = self::parseInt(text);
+            ?int whole = core_int(text);
             if (whole == null) {
                 throw new YamlException(f"{tag} needs a number, not \"{text}\"", line, column);
             }
@@ -1745,102 +1863,410 @@ private final class Parser {
         return node;
     }
 
-    // An int as the core schema writes one: 42, -7, +3, 0o17, or 0x1F.
-    private static function parseInt(string text): ?int {
-        byte[] bytes = string_to_bytes(text);
-        int count = len(bytes);
-        if (count > 2 && bytes[0] == 48 && (bytes[1] == 111 || bytes[1] == 120)) {
-            int radix = bytes[1] == 111 ? 8 : 16;
-            int value = 0;
-            int index = 2;
-            while (index < count) {
-                int c = to_int(bytes[index]);
-                int digit = -1;
-                if (c >= 48 && c <= 57) {
-                    digit = c - 48;
-                } else if (radix == 16 && c >= 97 && c <= 102) {
-                    digit = c - 87;
-                } else if (radix == 16 && c >= 65 && c <= 70) {
-                    digit = c - 55;
-                }
-                if (digit < 0 || digit >= radix || value > (9223372036854775807 - digit) / radix) {
-                    return null;
-                }
-                value = value * radix + digit;
-                index++;
-            }
-            return value;
+}
+
+// ---------------------------------------------------------------------------
+// The writer
+
+// A float as YAML writes one, reading back as the same double: 1.5, 3.0
+// (not 3, an int), 6.02e+23, .inf, -.inf, or .nan.
+private function float_text(double value): string {
+    if (value != value) {
+        return ".nan";
+    }
+    if (value == 1.0 / 0.0) {
+        return ".inf";
+    }
+    if (value == -1.0 / 0.0) {
+        return "-.inf";
+    }
+    string text = sprintf("%.15g", value);
+    if (to_double(text) != value) {
+        text = sprintf("%.17g", value);
+    }
+    if (!str_contains(text, ".") && !str_contains(text, "e") && !str_contains(text, "E")) {
+        text += ".0";
+    }
+    return text;
+}
+
+// Whether `text` can be written as a plain scalar and read back as the same
+// string, by this parser and by YAML 1.1 ones such as PyYAML: not empty, no
+// indicator first, no ": " or " #", no control characters or line breaks,
+// and nothing that reads as null, a bool, or a number (yes and no in YAML
+// 1.1, anything starting like a number).
+private function plain_is_safe(string text): bool {
+    if (text == "") {
+        return false;
+    }
+    byte[] bytes = string_to_bytes(text);
+    int count = len(bytes);
+    int first = to_int(bytes[0]);
+    int last = to_int(bytes[count - 1]);
+    if (first == 32 || last == 32 || str_contains("-?:,[]{}#&*!|>'\"%@`", substr(text, 0, 1))) {
+        return false;
+    }
+    int index = 0;
+    while (index < count) {
+        int c = to_int(bytes[index]);
+        int next = index + 1 < count ? to_int(bytes[index + 1]) : -1;
+        if (c < 32 || c == 127) {
+            return false;
         }
-        int start = count > 0 && (bytes[0] == 45 || bytes[0] == 43) ? 1 : 0;
-        if (start == count) {
-            return null;
+        if (c == 58 && (next == 32 || next == -1)) {
+            return false;
         }
-        int index = start;
-        while (index < count) {
-            if (bytes[index] < 48 || bytes[index] > 57) {
-                return null;
+        if (c == 35 && index > 0 && bytes[index - 1] == 32) {
+            return false;
+        }
+        // U+0085, U+2028, U+2029 (line breaks to YAML 1.1), and U+FEFF.
+        if ((c == 194 && next == 133) || (c == 226 && next == 128 && index + 2 < count && (bytes[index + 2] == 168 || bytes[index + 2] == 169))
+            || (c == 239 && next == 187)) {
+            return false;
+        }
+        index++;
+    }
+    string lower = strtolower(text);
+    if (lower == "null" || lower == "~" || lower == "true" || lower == "false" || lower == "<<" || lower == "="
+        || lower == "y" || lower == "n" || lower == "yes" || lower == "no" || lower == "on" || lower == "off") {
+        return false;
+    }
+    if (core_int(text) != null || core_float(text) != null) {
+        return false;
+    }
+    bool digit = first >= 48 && first <= 57;
+    int second = count > 1 ? to_int(bytes[1]) : -1;
+    if (digit || ((first == 43 || first == 45 || first == 46) && second >= 48 && second <= 57)) {
+        return false;
+    }
+    return true;
+}
+
+// `text` in double quotes, with escapes for what can't be written as is.
+private function double_quoted(string text): string {
+    byte[] bytes = string_to_bytes(text);
+    int count = len(bytes);
+    string[] parts = ["\""];
+    int start = 0;
+    int index = 0;
+    while (index < count) {
+        int c = to_int(bytes[index]);
+        int next = index + 1 < count ? to_int(bytes[index + 1]) : -1;
+        int third = index + 2 < count ? to_int(bytes[index + 2]) : -1;
+        string escape = null;
+        int width = 1;
+        if (c == 34) {
+            escape = "\\\"";
+        } else if (c == 92) {
+            escape = "\\\\";
+        } else if (c == 10) {
+            escape = "\\n";
+        } else if (c == 9) {
+            escape = "\\t";
+        } else if (c == 13) {
+            escape = "\\r";
+        } else if (c < 32 || c == 127) {
+            escape = "\\x" + sprintf("%02X", c);
+        } else if (c == 194 && next == 133) {
+            escape = "\\N";
+            width = 2;
+        } else if (c == 226 && next == 128 && third == 168) {
+            escape = "\\L";
+            width = 3;
+        } else if (c == 226 && next == 128 && third == 169) {
+            escape = "\\P";
+            width = 3;
+        } else if (c == 239 && next == 187 && third == 191) {
+            escape = "\\uFEFF";
+            width = 3;
+        }
+        if (escape != null) {
+            if (index > start) {
+                array_push(parts, bytes_to_string(array_slice(bytes, start, index - start)));
             }
+            array_push(parts, escape);
+            index += width;
+            start = index;
+        } else {
             index++;
         }
-        try {
-            return to_int(text);
-        } catch (InvalidArgumentException e) {
-            // Too big for an int: it's read as a float.
+    }
+    if (count > start) {
+        array_push(parts, bytes_to_string(array_slice(bytes, start, count - start)));
+    }
+    array_push(parts, "\"");
+    return implode("", parts);
+}
+
+// A string as a scalar: plain when that reads back the same, else quoted.
+private function scalar_text(string text): string {
+    return plain_is_safe(text) ? text : double_quoted(text);
+}
+
+// A string with line breaks as the lines of a literal block (|), without
+// its final line breaks, or null when it can't be one: with control
+// characters or a carriage return, or a line of only spaces and tabs
+// (which a block can't tell from an empty one).
+private function literal_lines(string text): string[] {
+    if (!str_contains(text, "\n")) {
+        return null;
+    }
+    string body = text;
+    while (str_ends_with(body, "\n")) {
+        body = substr(body, 0, len(body) - 1);
+    }
+    if (body == "" || str_starts_with(body, "\n")) {
+        return null;
+    }
+    foreach (string_to_bytes(body) as b) {
+        if ((b < 32 && b != 10 && b != 9) || b == 127) {
             return null;
         }
     }
+    string[] lines = explode("\n", body);
+    foreach (lines as line) {
+        if (line != "" && trim(line, " \t") == "") {
+            return null;
+        }
+    }
+    return lines;
+}
 
-    // A float as the core schema writes one: 1.5, -.5, 2e10, 6.02E+23,
-    // .inf, -.Inf, or .nan.
-    private static function parseFloat(string text): ?double {
-        string unsigned = text;
-        bool negative = false;
-        if (str_starts_with(text, "-") || str_starts_with(text, "+")) {
-            unsigned = substr(text, 1);
-            negative = str_starts_with(text, "-");
+// A node's tag, if it's one to write: an application's own, such as !Ref,
+// not the standard ones, which the value's type already says.
+private function written_tag(Node node): string {
+    string tag = node->tag();
+    if (tag == null || tag == "!" || str_starts_with(tag, "!!") || str_starts_with(tag, "!<tag:yaml.org,2002:")) {
+        return "";
+    }
+    return tag;
+}
+
+private final class Writer {
+    private string[] parts = [];
+
+    function text(): string {
+        return implode("", this->parts);
+    }
+
+    private function put(string text): void {
+        array_push(this->parts, text);
+    }
+
+    // A mapping or sequence with entries, written as a block on its lines.
+    private static function isBlock(Node node): bool {
+        return (node->type() == NodeType::Mapping || node->type() == NodeType::Sequence) && node->size() > 0;
+    }
+
+    function document(Node node): void {
+        string tag = written_tag(node);
+        if (Writer::isBlock(node)) {
+            if (tag != "") {
+                this->put(tag + "\n");
+            }
+            this->block(node, 0, false);
+            return;
         }
-        if (unsigned == ".inf" || unsigned == ".Inf" || unsigned == ".INF") {
-            return negative ? -1.0 / 0.0 : 1.0 / 0.0;
+        this->scalar(node, tag == "" ? "" : tag + " ", 2);
+    }
+
+    // A block mapping or sequence at `indent`; with `firstInline`, its first
+    // line goes on the current line (after "- ").
+    private function block(Node node, int indent, bool firstInline): void {
+        bool first = true;
+        if (node->type() == NodeType::Mapping) {
+            foreach (node->keys() as key) {
+                this->put((first && firstInline ? "" : str_repeat(" ", indent)) + scalar_text(key) + ":");
+                this->afterKey(node->get(key), indent);
+                first = false;
+            }
+            return;
         }
-        if (text == ".nan" || text == ".NaN" || text == ".NAN") {
-            return 0.0 / 0.0;
+        foreach (node->items() as item) {
+            this->put((first && firstInline ? "" : str_repeat(" ", indent)) + "-");
+            this->afterDash(item, indent);
+            first = false;
         }
-        // [0-9]* ( . [0-9]* )? ( [eE] [-+]? [0-9]+ )?, with a digit before the exponent.
-        byte[] bytes = string_to_bytes(unsigned);
-        int count = len(bytes);
-        int index = 0;
-        int digits = 0;
+    }
+
+    // After "key:" at `indent`: the value, on this line or the next ones.
+    private function afterKey(Node value, int indent): void {
+        string tag = written_tag(value);
+        if (Writer::isBlock(value)) {
+            this->put((tag == "" ? "" : " " + tag) + "\n");
+            this->block(value, indent + 2, false);
+            return;
+        }
+        this->scalar(value, " " + (tag == "" ? "" : tag + " "), indent + 2);
+    }
+
+    // After "-" at `indent`: the item. A mapping or sequence starts on the
+    // same line, as in `- name: a`, unless it has a tag.
+    private function afterDash(Node item, int indent): void {
+        string tag = written_tag(item);
+        if (Writer::isBlock(item)) {
+            if (tag != "") {
+                this->put(" " + tag + "\n");
+                this->block(item, indent + 2, false);
+            } else {
+                this->put(" ");
+                this->block(item, indent + 2, true);
+            }
+            return;
+        }
+        this->scalar(item, " " + (tag == "" ? "" : tag + " "), indent + 2);
+    }
+
+    // A scalar (or an empty collection) after `lead` on the current line; a
+    // literal block's lines at `contentIndent`.
+    private function scalar(Node node, string lead, int contentIndent): void {
+        if (node->type() == NodeType::String) {
+            string text = node->string();
+            string[] lines = literal_lines(text);
+            if (lines != null) {
+                int breaks = 0;
+                int at = len(text) - 1;
+                while (at >= 0 && substr(text, at, 1) == "\n") {
+                    breaks++;
+                    at--;
+                }
+                // A first line starting with a space needs the indentation
+                // said, as it can't be worked out from that line.
+                string header = "|" + (str_starts_with(lines[0], " ") ? "2" : "") + (breaks == 0 ? "-" : breaks > 1 ? "+" : "");
+                this->put(lead + header + "\n");
+                string indentation = str_repeat(" ", contentIndent);
+                foreach (lines as line) {
+                    this->put(line == "" ? "\n" : indentation + line + "\n");
+                }
+                if (breaks > 1) {
+                    this->put(str_repeat("\n", breaks - 1));
+                }
+                return;
+            }
+            this->put(lead + scalar_text(text) + "\n");
+            return;
+        }
+        this->put(lead + Writer::inline(node) + "\n");
+    }
+
+    private static function inline(Node node): string {
+        switch (node->type()) {
+            case NodeType::Null:
+                return "null";
+            case NodeType::Bool:
+                return node->bool() ? "true" : "false";
+            case NodeType::Int:
+                return to_string(node->int());
+            case NodeType::Float:
+                return float_text(node->double());
+            case NodeType::String:
+                return scalar_text(node->string());
+            case NodeType::Sequence:
+                return "[]";
+            case NodeType::Mapping:
+                return "{}";
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The core schema's ints and floats, for the parser and the writer
+
+// An int as the core schema writes one: 42, -7, +3, 0o17, or 0x1F.
+private function core_int(string text): ?int {
+    byte[] bytes = string_to_bytes(text);
+    int count = len(bytes);
+    if (count > 2 && bytes[0] == 48 && (bytes[1] == 111 || bytes[1] == 120)) {
+        int radix = bytes[1] == 111 ? 8 : 16;
+        int value = 0;
+        int index = 2;
+        while (index < count) {
+            int c = to_int(bytes[index]);
+            int digit = -1;
+            if (c >= 48 && c <= 57) {
+                digit = c - 48;
+            } else if (radix == 16 && c >= 97 && c <= 102) {
+                digit = c - 87;
+            } else if (radix == 16 && c >= 65 && c <= 70) {
+                digit = c - 55;
+            }
+            if (digit < 0 || digit >= radix || value > (9223372036854775807 - digit) / radix) {
+                return null;
+            }
+            value = value * radix + digit;
+            index++;
+        }
+        return value;
+    }
+    int start = count > 0 && (bytes[0] == 45 || bytes[0] == 43) ? 1 : 0;
+    if (start == count) {
+        return null;
+    }
+    int index = start;
+    while (index < count) {
+        if (bytes[index] < 48 || bytes[index] > 57) {
+            return null;
+        }
+        index++;
+    }
+    try {
+        return to_int(text);
+    } catch (InvalidArgumentException e) {
+        // Too big for an int: it's read as a float.
+        return null;
+    }
+}
+
+// A float as the core schema writes one: 1.5, -.5, 2e10, 6.02E+23,
+// .inf, -.Inf, or .nan.
+private function core_float(string text): ?double {
+    string unsigned = text;
+    bool negative = false;
+    if (str_starts_with(text, "-") || str_starts_with(text, "+")) {
+        unsigned = substr(text, 1);
+        negative = str_starts_with(text, "-");
+    }
+    if (unsigned == ".inf" || unsigned == ".Inf" || unsigned == ".INF") {
+        return negative ? -1.0 / 0.0 : 1.0 / 0.0;
+    }
+    if (text == ".nan" || text == ".NaN" || text == ".NAN") {
+        return 0.0 / 0.0;
+    }
+    // [0-9]* ( . [0-9]* )? ( [eE] [-+]? [0-9]+ )?, with a digit before the exponent.
+    byte[] bytes = string_to_bytes(unsigned);
+    int count = len(bytes);
+    int index = 0;
+    int digits = 0;
+    while (index < count && bytes[index] >= 48 && bytes[index] <= 57) {
+        index++;
+        digits++;
+    }
+    if (index < count && bytes[index] == 46) {
+        index++;
         while (index < count && bytes[index] >= 48 && bytes[index] <= 57) {
             index++;
             digits++;
         }
-        if (index < count && bytes[index] == 46) {
-            index++;
-            while (index < count && bytes[index] >= 48 && bytes[index] <= 57) {
-                index++;
-                digits++;
-            }
-        }
-        if (digits == 0) {
-            return null;
-        }
-        if (index < count && (bytes[index] == 101 || bytes[index] == 69)) {
-            index++;
-            if (index < count && (bytes[index] == 45 || bytes[index] == 43)) {
-                index++;
-            }
-            int exponent = 0;
-            while (index < count && bytes[index] >= 48 && bytes[index] <= 57) {
-                index++;
-                exponent++;
-            }
-            if (exponent == 0) {
-                return null;
-            }
-        }
-        if (index != count) {
-            return null;
-        }
-        return to_double(text);
     }
+    if (digits == 0) {
+        return null;
+    }
+    if (index < count && (bytes[index] == 101 || bytes[index] == 69)) {
+        index++;
+        if (index < count && (bytes[index] == 45 || bytes[index] == 43)) {
+            index++;
+        }
+        int exponent = 0;
+        while (index < count && bytes[index] >= 48 && bytes[index] <= 57) {
+            index++;
+            exponent++;
+        }
+        if (exponent == 0) {
+            return null;
+        }
+    }
+    if (index != count) {
+        return null;
+    }
+    return to_double(text);
 }

@@ -1,6 +1,6 @@
 # yaml
 
-Read [YAML](https://yaml.org/) in [qiq](https://qiq-lang.com/): configuration files, Docker Compose and Kubernetes manifests, CI workflows, and so on. Written in qiq, with no dependencies.
+Read and write [YAML](https://yaml.org/) in [qiq](https://qiq-lang.com/): configuration files, Docker Compose and Kubernetes manifests, CI workflows, and so on. Written in qiq, with no dependencies.
 
 ```qiq
 import yaml_parse_file, Node from "github.com/qiq-dev/yaml";
@@ -77,6 +77,55 @@ line 3, column 9: expected an int, found a string
 An empty value such as `servers:` is null. To save a check, `size()`, `items()`, `strings()`, `keys()`, `has()`, and `get()` treat a null as an empty sequence or mapping.
 
 `yaml_parse_all(text)` reads a stream of several documents separated by `---` and returns a `Node[]`. `yaml_parse` throws if the text holds more than one document.
+
+## Writing YAML
+
+`yaml_encode(node)` writes a `Node` as YAML: block style, two-space indentation, and a line break at the end. Together with the methods that change a node, a program can read a configuration file, change it, and write it back:
+
+```qiq
+import file_get_contents, file_put_contents from "std/file";
+import yaml_parse, yaml_encode, Node from "github.com/qiq-dev/yaml";
+
+Node compose = yaml_parse(file_get_contents("compose.yaml"));
+compose->find("services.web")->set("image", Node::fromString("nginx:1.27"));
+compose->find("services.web.ports")->add(Node::fromString("443:443"));
+file_put_contents("compose.yaml", yaml_encode(compose));
+```
+
+A document can also be built from scratch:
+
+```qiq
+Node config = Node::mapping()
+    ->set("name", Node::fromString("app"))
+    ->set("port", Node::fromInt(8080))
+    ->set("hosts", Node::sequence()->add(Node::fromString("a.example"))->add(Node::fromString("b.example")));
+print(yaml_encode(config));
+```
+
+```yaml
+name: app
+port: 8080
+hosts:
+  - a.example
+  - b.example
+```
+
+| Function or method | Does |
+| --- | --- |
+| `Node::mapping()`, `Node::sequence()` | A new, empty mapping or sequence |
+| `Node::fromString(s)`, `fromInt(n)`, `fromDouble(d)`, `fromBool(b)`, `Node::null()` | A new scalar |
+| `set(key, node)` | Sets a mapping's key, keeping its place if it's there, or adding it at the end. Returns the mapping |
+| `add(node)` | Adds an item at the end of a sequence. Returns the sequence |
+| `remove(key)` | Removes a mapping's key; returns whether it was there |
+| `yaml_encode(node)` | The node as YAML text |
+| `yaml_encode_all(nodes)` | Several documents, separated by `---` |
+| `json_to_yaml(json)` | JSON text as YAML |
+
+To write one of your own classes, encode it as JSON first: `json_to_yaml(json_encode(config))`.
+
+The writer keeps the document's data and its order exactly, so parsing what it writes gives the same nodes. Strings are quoted whenever they'd otherwise read as something else, under YAML 1.2 and YAML 1.1 alike, so other parsers such as PyYAML read the output the same way. That includes `"true"`, `"42"`, `"3.8"`, `"yes"`, `"on"`, and `"y"`. Text with line breaks is written as a literal block (`|`), with `|-` or `|+` when its final line breaks need it. An application's own tags, such as `!Ref`, are kept.
+
+What doesn't survive a round trip: comments, the original layout and quoting, and anchors. An alias is written out again in full, and a merge key (`<<`) as the keys it merged.
 
 ## What it reads
 

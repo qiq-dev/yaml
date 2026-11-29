@@ -1,6 +1,6 @@
 import Test from "std/testing";
 import file_put_contents, unlink from "std/file";
-import yaml_parse, yaml_parse_all, yaml_parse_file, yaml_to_json, Node, NodeType, YamlException from "github.com/qiq-dev/yaml";
+import yaml_parse, yaml_parse_all, yaml_parse_file, yaml_to_json, yaml_encode, yaml_encode_all, json_to_yaml, Node, NodeType, YamlException from "github.com/qiq-dev/yaml";
 
 // The message of the YamlException that parsing `text` throws.
 function yaml_error(string text): string {
@@ -329,4 +329,135 @@ jobs:
     // YAML 1.2: the key "on" is a string, not true.
     t->isTrue(workflow->has("on"));
     t->equal(workflow->find("jobs.build.steps.1.run")->string(), "echo one\necho two\n");
+}
+
+// --- Writing
+
+// What yaml_encode writes for `text`, parsed.
+function rewritten(string text): string {
+    return yaml_encode(yaml_parse(text));
+}
+
+function test_encode_block_layout(Test t): void {
+    t->equal(rewritten("b: 1\na: [x, {k: v}]\nc: {}\nd: []\ne:\n"),
+        "b: 1\na:\n  - x\n  - k: v\nc: {}\nd: []\ne: null\n");
+    t->equal(rewritten("- name: a\n  tags: [x]\n- - one\n  - two\n- {}\n"),
+        "- name: a\n  tags:\n    - x\n- - one\n  - two\n- {}\n");
+    t->equal(rewritten("plain"), "plain\n");
+    t->equal(rewritten(""), "null\n");
+}
+
+function test_encode_quotes_what_would_read_as_something_else(Test t): void {
+    Node node = Node::sequence();
+    foreach (["true", "null", "42", "3.8", "0x1F", ".inf", "yes", "No", "on", "OFF", "y", "~", "", " padded", "trailing ", "a: b", "a #b", "-dash", "*star", "&amp", "!bang", "'quote", "[x", "1st", "<<"] as text) {
+        node->add(Node::fromString(text));
+    }
+    t->equal(yaml_encode(node), "- \"true\"\n- \"null\"\n- \"42\"\n- \"3.8\"\n- \"0x1F\"\n- \".inf\"\n- \"yes\"\n- \"No\"\n- \"on\"\n- \"OFF\"\n- \"y\"\n- \"~\"\n- \"\"\n- \" padded\"\n- \"trailing \"\n- \"a: b\"\n- \"a #b\"\n- \"-dash\"\n- \"*star\"\n- \"&amp\"\n- \"!bang\"\n- \"'quote\"\n- \"[x\"\n- \"1st\"\n- \"<<\"\n");
+    // Plain where nothing else could be meant.
+    t->equal(rewritten("[hello world, a:b, x#y, ünïcode, http://example.com:80/x, a,b]"),
+        "- hello world\n- a:b\n- x#y\n- ünïcode\n- http://example.com:80/x\n- a\n- b\n");
+    t->equal(rewritten("\"1\": one\n\"true\": two\nplain key: three\n"), "\"1\": one\n\"true\": two\nplain key: three\n");
+}
+
+function test_encode_escapes(Test t): void {
+    Node node = Node::mapping()
+        ->set("tab", Node::fromString("a\tb"))
+        ->set("controls", Node::fromString("bell\u{7} cr\r"))
+        ->set("separators", Node::fromString("x\u{2028}y\u{85}z\u{feff}"))
+        ->set("quotes", Node::fromString("say \"hi\" \\ bye"));
+    string text = yaml_encode(node);
+    t->equal(text, "tab: \"a\\tb\"\ncontrols: \"bell\\x07 cr\\r\"\nseparators: \"x\\Ly\\Nz\\uFEFF\"\nquotes: say \"hi\" \\ bye\n");
+    t->equal(yaml_parse(text)->toJson(), node->toJson());
+}
+
+function test_encode_numbers(Test t): void {
+    t->equal(rewritten("[1, -7, 0x1F, 1.5, 3.0, 1e20, 0.1, .inf, -.inf, .nan, true, false]"),
+        "- 1\n- -7\n- 31\n- 1.5\n- 3.0\n- 1.0e+20\n- 0.1\n- .inf\n- -.inf\n- .nan\n- true\n- false\n");
+    t->equal(yaml_encode(Node::fromDouble(0.1 + 0.2)), "0.30000000000000004\n");
+    t->equal(yaml_parse(yaml_encode(Node::fromDouble(0.1 + 0.2)))->double(), 0.1 + 0.2);
+}
+
+function test_encode_literal_blocks(Test t): void {
+    t->equal(yaml_encode(Node::mapping()->set("clip", Node::fromString("one\ntwo\n"))), "clip: |\n  one\n  two\n");
+    t->equal(yaml_encode(Node::mapping()->set("strip", Node::fromString("one\ntwo"))), "strip: |-\n  one\n  two\n");
+    t->equal(yaml_encode(Node::mapping()->set("keep", Node::fromString("one\n\n\n"))), "keep: |+\n  one\n\n\n");
+    t->equal(yaml_encode(Node::mapping()->set("gap", Node::fromString("a\n\nb\n"))), "gap: |\n  a\n\n  b\n");
+    // A first line starting with a space says its indentation.
+    t->equal(yaml_encode(Node::mapping()->set("code", Node::fromString("  indented\nnot\n"))), "code: |2\n    indented\n  not\n");
+    t->equal(yaml_encode(Node::sequence()->add(Node::fromString("x\ny\n"))), "- |\n  x\n  y\n");
+    t->equal(yaml_encode(Node::fromString("top\nlevel\n")), "|\n  top\n  level\n");
+    // Not as blocks: only line breaks, a whitespace-only line, or a carriage return.
+    t->equal(yaml_encode(Node::fromString("\n\n")), "\"\\n\\n\"\n");
+    t->equal(yaml_encode(Node::fromString("a\n \nb")), "\"a\\n \\nb\"\n");
+    t->equal(yaml_encode(Node::fromString("a\r\nb")), "\"a\\r\\nb\"\n");
+    foreach (["one\ntwo\n", "one\ntwo", "one\n\n\n", "a\n\nb\n", "  indented\nnot\n", "\tx\n\ty\n"] as text) {
+        t->equal(yaml_parse(yaml_encode(Node::mapping()->set("v", Node::fromString(text))))->get("v")->string(), text);
+        t->equal(yaml_parse(yaml_encode(Node::sequence()->add(Node::fromString(text))))->at(0)->string(), text);
+        t->equal(yaml_parse(yaml_encode(Node::fromString(text)))->string(), text);
+    }
+}
+
+function test_encode_tags_and_aliases(Test t): void {
+    // An application's tags are kept; standard ones, which the type says, aren't.
+    t->equal(rewritten("a: !Ref Thing\nb: !!str 42\nc: !Sub [x]\nd: !!int '7'\n"), "a: !Ref Thing\nb: \"42\"\nc: !Sub\n  - x\nd: 7\n");
+    t->equal(rewritten("- !Pair {a: 1}\n"), "- !Pair\n  a: 1\n");
+    // Aliases are written out in full; merged keys are plain keys. (y is
+    // quoted: YAML 1.1 reads it as true.)
+    t->equal(rewritten("base: &b {x: 1}\ncopy: *b\nmerged:\n  <<: *b\n  y: 2\n"), "base:\n  x: 1\ncopy:\n  x: 1\nmerged:\n  \"y\": 2\n  x: 1\n");
+}
+
+function test_build_and_change_documents(Test t): void {
+    Node config = Node::mapping()
+        ->set("name", Node::fromString("app"))
+        ->set("port", Node::fromInt(8080))
+        ->set("ratio", Node::fromDouble(0.5))
+        ->set("debug", Node::fromBool(false))
+        ->set("owner", Node::null())
+        ->set("hosts", Node::sequence()->add(Node::fromString("a.example"))->add(Node::fromString("b.example")));
+    t->equal(yaml_encode(config), "name: app\nport: 8080\nratio: 0.5\ndebug: false\nowner: null\nhosts:\n  - a.example\n  - b.example\n");
+    // Setting an existing key keeps its place; removing one takes it away.
+    config->set("port", Node::fromInt(9090));
+    t->isTrue(config->remove("owner"));
+    t->isFalse(config->remove("owner"));
+    t->equal(config->keys(), ["name", "port", "ratio", "debug", "hosts"]);
+    t->equal(config->get("port")->int(), 9090);
+    t->equal(Node::fromString(null)->type(), NodeType::Null);
+    t->throws(fn() => Node::sequence()->set("x", Node::null()), "YamlException");
+    t->throws(fn() => Node::mapping()->add(Node::null()), "YamlException");
+    t->throws(fn() => Node::fromInt(1)->remove("x"), "YamlException");
+}
+
+function test_edit_a_parsed_file(Test t): void {
+    Node compose = yaml_parse("version: '3.8'\nservices:\n  web:\n    image: nginx:1.25\n    ports:\n      - \"80:80\"\n");
+    compose->find("services.web")->set("image", Node::fromString("nginx:1.27"));
+    compose->find("services.web.ports")->add(Node::fromString("443:443"));
+    t->equal(yaml_encode(compose), "version: \"3.8\"\nservices:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"80:80\"\n      - \"443:443\"\n");
+}
+
+function test_encode_all_and_json_to_yaml(Test t): void {
+    t->equal(yaml_encode_all(yaml_parse_all("a: 1\n---\n- x\n")), "a: 1\n---\n- x\n");
+    t->equal(json_to_yaml("{\"name\": \"app\", \"tags\": [\"web\"], \"limits\": {\"cpu\": 0.5}, \"on\": true}"),
+        "name: app\ntags:\n  - web\nlimits:\n  cpu: 0.5\n\"on\": true\n");
+    Config config = json_decode(yaml_to_json("name: app\ndatabase:\n  host: db\n  port: 5432\ntags: [a]\nlimits: {}\n"));
+    string written = json_to_yaml(json_encode(config));
+    Config again = json_decode(yaml_to_json(written));
+    t->equal(again->database->port, 5432);
+    t->equal(again->tags, ["a"]);
+}
+
+function test_round_trips(Test t): void {
+    string[] documents = [
+        "a: 1\nb: [1, 2, {c: d}]\n",
+        "text: |\n  line 1\n  line 2\nfolded: >\n  folded\n  text\n",
+        "- - - deep\n    - er\n  - mid\n- top\n",
+        "\"quoted key\": 'single'\nempty: \"\"\nnone: ~\n",
+        "unicode: Zoë 東京 \"\\U0001F600\"\n",
+        "{json: [1, 2.5, true, null, \"s\"]}"
+    ];
+    foreach (documents as text) {
+        Node node = yaml_parse(text);
+        t->equal(yaml_parse(yaml_encode(node))->toJson(), node->toJson());
+        // Writing what was written changes nothing.
+        t->equal(rewritten(yaml_encode(node)), yaml_encode(node));
+    }
 }
