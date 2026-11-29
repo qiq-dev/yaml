@@ -1,0 +1,1846 @@
+// YAML for qiq: read YAML 1.2 text, such as a configuration file, into a
+// tree of Nodes, or into your own classes through json_decode.
+//
+//   import yaml_parse_file, Node from "github.com/qiq-dev/yaml";
+//
+//   Node config = yaml_parse_file("config.yaml");
+//   string host = config->get("database")->get("host")->asString();
+//   int port = config->find("database.port")->asInt();
+//
+// To decode into classes, convert the YAML to JSON and let json_decode
+// build and check the types:
+//
+//   Config config = json_decode(yaml_to_json(file_get_contents("config.yaml")));
+//
+// It reads block and flow collections, every kind of scalar (plain, quoted,
+// and literal | or folded > blocks), comments, several documents, anchors
+// and aliases, merge keys (<<), and the standard tags (!!str, !!int, ...).
+// Plain scalars are typed as YAML 1.2's core schema says: true and false
+// are bools, so yes, no, on, and off are strings. Explicit keys ("? ") and
+// keys that are collections aren't supported, and say so.
+
+import file_get_contents from "std/file";
+
+// Text that isn't valid YAML, or a Node read as a type it doesn't have.
+class YamlException extends RuntimeException {
+    private string why;
+    private int yamlLine;
+    private int yamlColumn;
+    private string fileName;
+
+    function __construct(string reason, int line = 0, int column = 0, string file = "") {
+        string where = file == "" ? "" : file + ": ";
+        if (line > 0) {
+            where += f"line {line}, column {column}: ";
+        }
+        parent::__construct(where + reason);
+        this->why = reason;
+        this->yamlLine = line;
+        this->yamlColumn = column;
+        this->fileName = file;
+    }
+
+    // The line and column (counting from 1) in the YAML text, or 0 when the
+    // error has no place in it.
+    function line(): int {
+        return this->yamlLine;
+    }
+
+    function column(): int {
+        return this->yamlColumn;
+    }
+
+    // The file it was read from, by yaml_parse_file; "" otherwise.
+    function file(): string {
+        return this->fileName;
+    }
+
+    // The message without the file and position.
+    function reason(): string {
+        return this->why;
+    }
+
+    function __inFile(string file): YamlException {
+        return new YamlException(this->why, this->yamlLine, this->yamlColumn, file);
+    }
+}
+
+// What a Node holds.
+enum NodeType {
+    case Null;
+    case Bool;
+    case Int;
+    case Float;
+    case String;
+    case Sequence;
+    case Mapping;
+}
+
+// A value in a YAML document: a scalar (null, a bool, an int, a float, or a
+// string), a sequence of Nodes, or a mapping from keys to Nodes, in the
+// order the document gives them. Read it with the method for the type you
+// expect; each throws YamlException, with the node's line and column, when
+// the node holds something else.
+final class Node {
+    private NodeType kind;
+    // A scalar as the document writes it; a string's value.
+    private string written;
+    private bool truth = false;
+    private int whole = 0;
+    private double real = 0.0;
+    private Node[] children = null;
+    private string[] order = null;
+    private map[string, Node] fields = null;
+    private string tagName = null;
+    // A plain scalar whose type hasn't been resolved yet (while parsing).
+    private bool plain = false;
+    private int lineNumber;
+    private int columnNumber;
+
+    private function __construct(NodeType kind, string written, int line, int column) {
+        this->kind = kind;
+        this->written = written;
+        this->lineNumber = line;
+        this->columnNumber = column;
+        if (kind == NodeType::Sequence) {
+            this->children = [];
+        } else if (kind == NodeType::Mapping) {
+            this->order = [];
+            this->fields = {};
+        }
+    }
+
+    // --- For the parser
+
+    static function __null(string written, int line, int column): Node {
+        return new Node(NodeType::Null, written, line, column);
+    }
+
+    static function __bool(bool value, string written, int line, int column): Node {
+        Node node = new Node(NodeType::Bool, written, line, column);
+        node->truth = value;
+        return node;
+    }
+
+    static function __int(int value, string written, int line, int column): Node {
+        Node node = new Node(NodeType::Int, written, line, column);
+        node->whole = value;
+        return node;
+    }
+
+    static function __float(double value, string written, int line, int column): Node {
+        Node node = new Node(NodeType::Float, written, line, column);
+        node->real = value;
+        return node;
+    }
+
+    static function __string(string value, int line, int column): Node {
+        return new Node(NodeType::String, value, line, column);
+    }
+
+    static function __plain(string text, int line, int column): Node {
+        Node node = new Node(NodeType::String, text, line, column);
+        node->plain = true;
+        return node;
+    }
+
+    static function __sequence(int line, int column): Node {
+        return new Node(NodeType::Sequence, null, line, column);
+    }
+
+    static function __mapping(int line, int column): Node {
+        return new Node(NodeType::Mapping, null, line, column);
+    }
+
+    function __isPlain(): bool {
+        return this->plain;
+    }
+
+    function __setTag(string tag): void {
+        this->tagName = tag;
+    }
+
+    function __push(Node item): void {
+        array_push(this->children, item);
+    }
+
+    function __set(string key, Node value): void {
+        if (!map_key_exists(key, this->fields)) {
+            array_push(this->order, key);
+        }
+        this->fields[key] = value;
+    }
+
+    // --- What it is
+
+    function type(): NodeType {
+        return this->kind;
+    }
+
+    // Its tag as written ("!!str", "!Ref"), or null when it has none.
+    function tag(): string {
+        return this->tagName;
+    }
+
+    // Where it starts in the YAML text, counting from 1.
+    function line(): int {
+        return this->lineNumber;
+    }
+
+    function column(): int {
+        return this->columnNumber;
+    }
+
+    function isNull(): bool {
+        return this->kind == NodeType::Null;
+    }
+
+    function isScalar(): bool {
+        return this->kind != NodeType::Sequence && this->kind != NodeType::Mapping;
+    }
+
+    private function describe(): string {
+        switch (this->kind) {
+            case NodeType::Null:
+                return "null";
+            case NodeType::Bool:
+                return "a bool";
+            case NodeType::Int:
+                return "an int";
+            case NodeType::Float:
+                return "a float";
+            case NodeType::String:
+                return "a string";
+            case NodeType::Sequence:
+                return "a sequence";
+            case NodeType::Mapping:
+                return "a mapping";
+        }
+    }
+
+    private function wrong(string expected): YamlException {
+        return new YamlException(f"expected {expected}, found {this->describe()}", this->lineNumber, this->columnNumber);
+    }
+
+    // --- Scalars
+
+    // A string, or null for null. Other scalars throw: read them with their
+    // own method, or with text() for the scalar as written.
+    function asString(): string {
+        if (this->kind == NodeType::String) {
+            return this->written;
+        }
+        if (this->kind == NodeType::Null) {
+            return null;
+        }
+        throw this->wrong(this->isScalar() ? "a string (text() gives any scalar as written)" : "a string");
+    }
+
+    // Any scalar as the document writes it ("0x1F", "~", "yes"); a string's
+    // value, as asString gives it.
+    function text(): string {
+        if (!this->isScalar()) {
+            throw this->wrong("a scalar");
+        }
+        return this->written;
+    }
+
+    function asInt(): int {
+        if (this->kind != NodeType::Int) {
+            throw this->wrong("an int");
+        }
+        return this->whole;
+    }
+
+    // A float, or an int as a double.
+    function asDouble(): double {
+        if (this->kind == NodeType::Float) {
+            return this->real;
+        }
+        if (this->kind == NodeType::Int) {
+            return to_double(this->whole);
+        }
+        throw this->wrong("a number");
+    }
+
+    function asBool(): bool {
+        if (this->kind != NodeType::Bool) {
+            throw this->wrong("a bool");
+        }
+        return this->truth;
+    }
+
+    // --- Sequences and mappings
+    //
+    // A null counts as an empty sequence or mapping for size(), items(),
+    // strings(), keys(), has(), and get(), since an empty `servers:` in a
+    // document is null.
+
+    // How many items or entries it has.
+    function size(): int {
+        if (this->kind == NodeType::Sequence) {
+            return len(this->children);
+        }
+        if (this->kind == NodeType::Mapping) {
+            return len(this->order);
+        }
+        if (this->kind == NodeType::Null) {
+            return 0;
+        }
+        throw this->wrong("a sequence or mapping");
+    }
+
+    // A sequence's items.
+    function items(): Node[] {
+        Node[] copy = [];
+        if (this->kind == NodeType::Null) {
+            return copy;
+        }
+        if (this->kind != NodeType::Sequence) {
+            throw this->wrong("a sequence");
+        }
+        foreach (this->children as child) {
+            array_push(copy, child);
+        }
+        return copy;
+    }
+
+    // A sequence's item at `index`, counting from 0.
+    function at(int index): Node {
+        if (this->kind != NodeType::Sequence) {
+            throw this->wrong("a sequence");
+        }
+        if (index < 0 || index >= len(this->children)) {
+            throw new YamlException(f"the sequence has {len(this->children)} items, so it has no item {index}", this->lineNumber, this->columnNumber);
+        }
+        return this->children[index];
+    }
+
+    // A sequence of strings (or nulls) as an array.
+    function strings(): string[] {
+        string[] texts = [];
+        foreach (this->items() as item) {
+            array_push(texts, item->asString());
+        }
+        return texts;
+    }
+
+    // A mapping's keys, in order. A key that isn't a string, such as 1 or
+    // true, is the text it's written with.
+    function keys(): string[] {
+        string[] copy = [];
+        if (this->kind == NodeType::Null) {
+            return copy;
+        }
+        if (this->kind != NodeType::Mapping) {
+            throw this->wrong("a mapping");
+        }
+        foreach (this->order as key) {
+            array_push(copy, key);
+        }
+        return copy;
+    }
+
+    function has(string key): bool {
+        if (this->kind == NodeType::Null) {
+            return false;
+        }
+        if (this->kind != NodeType::Mapping) {
+            throw this->wrong("a mapping");
+        }
+        return map_key_exists(key, this->fields);
+    }
+
+    // The value of `key`, or null when the mapping doesn't have it.
+    function get(string key): Node {
+        if (!this->has(key)) {
+            return null;
+        }
+        return this->fields[key];
+    }
+
+    // A mapping's keys and values, in order.
+    function entries(): map[string, Node] {
+        map[string, Node] copy = {};
+        foreach (this->keys() as key) {
+            copy[key] = this->fields[key];
+        }
+        return copy;
+    }
+
+    // The node at a path of keys and sequence indexes separated by dots,
+    // such as "servers.0.host", or null when there's none.
+    function find(string path): Node {
+        Node node = this;
+        foreach (explode(".", path) as part) {
+            if (node->kind == NodeType::Mapping) {
+                node = node->get(part);
+            } else if (node->kind == NodeType::Sequence && Node::isIndex(part) && to_int(part) < len(node->children)) {
+                node = node->children[to_int(part)];
+            } else {
+                return null;
+            }
+            if (node == null) {
+                return null;
+            }
+        }
+        return node;
+    }
+
+    private static function isIndex(string part): bool {
+        if (part == "" || len(part) > 18) {
+            return false;
+        }
+        foreach (part as character) {
+            if (character < '0' || character > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // --- JSON
+
+    // The node as JSON text, for json_decode. Keys are strings; .inf and
+    // .nan, which JSON can't write, throw YamlException.
+    function toJson(): string {
+        string[] out = [];
+        this->json(out);
+        return implode("", out);
+    }
+
+    private function json(string[] out): void {
+        switch (this->kind) {
+            case NodeType::Null:
+                array_push(out, "null");
+            case NodeType::Bool:
+                array_push(out, this->truth ? "true" : "false");
+            case NodeType::Int:
+                array_push(out, to_string(this->whole));
+            case NodeType::Float:
+                if (this->real != this->real || this->real == 1.0 / 0.0 || this->real == -1.0 / 0.0) {
+                    throw new YamlException(f"{this->written} can't be written as JSON", this->lineNumber, this->columnNumber);
+                }
+                array_push(out, json_encode(this->real));
+            case NodeType::String:
+                array_push(out, json_encode(this->written));
+            case NodeType::Sequence:
+                array_push(out, "[");
+                foreach (this->children as index => child) {
+                    if (index > 0) {
+                        array_push(out, ",");
+                    }
+                    child->json(out);
+                }
+                array_push(out, "]");
+            case NodeType::Mapping:
+                array_push(out, "{");
+                foreach (this->order as index => key) {
+                    if (index > 0) {
+                        array_push(out, ",");
+                    }
+                    array_push(out, json_encode(key), ":");
+                    this->fields[key]->json(out);
+                }
+                array_push(out, "}");
+        }
+    }
+
+    // A scalar as written; a collection as JSON.
+    function __toString(): string {
+        if (this->isScalar()) {
+            return this->written ?? "";
+        }
+        return this->toJson();
+    }
+}
+
+// The document in `text`: null for an empty one. Throws YamlException when
+// the text isn't valid YAML, or holds several documents (read those with
+// yaml_parse_all).
+function yaml_parse(string text): Node {
+    Node[] documents = yaml_parse_all(text);
+    if (len(documents) == 0) {
+        return Node::__null("", 1, 1);
+    }
+    if (len(documents) > 1) {
+        throw new YamlException(f"the text holds {len(documents)} documents; read them with yaml_parse_all", documents[1]->line(), documents[1]->column());
+    }
+    return documents[0];
+}
+
+// Every document in `text`, separated by --- lines.
+function yaml_parse_all(string text): Node[] {
+    if (text == null) {
+        throw new InvalidArgumentException("yaml_parse_all: the text is null");
+    }
+    Parser parser = new Parser(text);
+    return parser->documents();
+}
+
+// The document in the file at `path`. A YamlException's message starts
+// with the path.
+function yaml_parse_file(string path): Node {
+    string text = file_get_contents(path);
+    try {
+        return yaml_parse(text);
+    } catch (YamlException e) {
+        throw e->__inFile(path);
+    }
+}
+
+// The document in `text` as JSON, for json_decode to build a typed value:
+//
+//   Config config = json_decode(yaml_to_json(text));
+function yaml_to_json(string text): string {
+    return yaml_parse(text)->toJson();
+}
+
+// ---------------------------------------------------------------------------
+// The parser
+//
+// It works on the text's UTF-8 bytes: every character YAML gives a meaning
+// to is ASCII, so a byte never splits a character it matters to. Block
+// collections are parsed by indentation: a node's `outer` is the column of
+// the collection it's in (-1 at the top), and its own lines must be
+// indented more.
+
+private final class Parser {
+    const int END = -1;
+    const int TAB = 9;
+    const int LF = 10;
+    const int SPACE = 32;
+    const int BANG = 33;
+    const int DQUOTE = 34;
+    const int HASH = 35;
+    const int PERCENT = 37;
+    const int AMP = 38;
+    const int QUOTE = 39;
+    const int STAR = 42;
+    const int PLUS = 43;
+    const int COMMA = 44;
+    const int DASH = 45;
+    const int DOT = 46;
+    const int COLON = 58;
+    const int LESS = 60;
+    const int GREATER = 62;
+    const int QUESTION = 63;
+    const int AT = 64;
+    const int LBRACKET = 91;
+    const int BACKSLASH = 92;
+    const int RBRACKET = 93;
+    const int BACKTICK = 96;
+    const int LBRACE = 123;
+    const int PIPE = 124;
+    const int RBRACE = 125;
+
+    private byte[] data;
+    private int size;
+    private int pos = 0;
+    private int line = 1;
+    private int lineStart = 0;
+    private map[string, Node] anchors = {};
+    // Set by inline(): whether the node was a plain scalar (which may go
+    // on over more lines), or quoted or a flow collection (after which a
+    // ':' needs no space, as in JSON).
+    private bool wasPlain = false;
+    private bool wasJsonLike = false;
+
+    function __construct(string text) {
+        string unified = str_replace("\r", "\n", str_replace("\r\n", "\n", text));
+        this->data = string_to_bytes(unified);
+        this->size = len(this->data);
+        // A byte order mark.
+        if (this->size >= 3 && this->data[0] == 239 && this->data[1] == 187 && this->data[2] == 191) {
+            this->pos = 3;
+            this->lineStart = 3;
+        }
+    }
+
+    // --- Reading bytes
+
+    private function at(int offset): int {
+        int index = this->pos + offset;
+        if (index < this->size) {
+            return to_int(this->data[index]);
+        }
+        return self::END;
+    }
+
+    private function advance(): void {
+        if (this->data[this->pos] == 10) {
+            this->line++;
+            this->lineStart = this->pos + 1;
+        }
+        this->pos++;
+    }
+
+    private function skip(int count): void {
+        int done = 0;
+        while (done < count) {
+            this->advance();
+            done++;
+        }
+    }
+
+    private static function blank(int c): bool {
+        return c == self::SPACE || c == self::TAB;
+    }
+
+    private static function breakOrEnd(int c): bool {
+        return c == self::LF || c == self::END;
+    }
+
+    private static function whiteOrEnd(int c): bool {
+        return c == self::SPACE || c == self::TAB || c == self::LF || c == self::END;
+    }
+
+    private static function flowIndicator(int c): bool {
+        return c == self::COMMA || c == self::LBRACKET || c == self::RBRACKET || c == self::LBRACE || c == self::RBRACE;
+    }
+
+    // The column in bytes, from 0, for indentation.
+    private function column(): int {
+        return this->pos - this->lineStart;
+    }
+
+    // The column in characters, from 1, for positions people read.
+    private function place(): int {
+        int column = 1;
+        int index = this->lineStart;
+        while (index < this->pos) {
+            // Count each character's first byte, not its continuation bytes.
+            if ((to_int(this->data[index]) & 192) != 128) {
+                column++;
+            }
+            index++;
+        }
+        return column;
+    }
+
+    private function error(string reason): YamlException {
+        return new YamlException(reason, this->line, this->place());
+    }
+
+    private function slice(int from, int to): string {
+        if (to <= from) {
+            return "";
+        }
+        return bytes_to_string(array_slice(this->data, from, to - from));
+    }
+
+    private function skipSpaces(): void {
+        while (self::blank(this->at(0))) {
+            this->advance();
+        }
+    }
+
+    // To the end of the line (before its line break).
+    private function skipLine(): void {
+        while (!self::breakOrEnd(this->at(0))) {
+            this->advance();
+        }
+    }
+
+    private function atCommentOrBreak(): bool {
+        int c = this->at(0);
+        return c == self::HASH || self::breakOrEnd(c);
+    }
+
+    // Past spaces, comments, and line breaks, to the next content. In block
+    // context, a line indented with a tab is an error.
+    private function skipToContent(bool block): void {
+        while (true) {
+            if (block && this->pos == this->lineStart) {
+                this->checkIndentation();
+            }
+            this->skipSpaces();
+            if (this->at(0) == self::HASH) {
+                this->skipLine();
+            }
+            if (this->at(0) != self::LF) {
+                return;
+            }
+            this->advance();
+        }
+    }
+
+    private function checkIndentation(): void {
+        int offset = 0;
+        while (this->at(offset) == self::SPACE) {
+            offset++;
+        }
+        if (this->at(offset) != self::TAB) {
+            return;
+        }
+        int after = offset;
+        while (self::blank(this->at(after))) {
+            after++;
+        }
+        int c = this->at(after);
+        if (!self::breakOrEnd(c) && c != self::HASH) {
+            this->skip(offset);
+            throw this->error("a tab can't be used for indentation; indent with spaces");
+        }
+    }
+
+    private function atMarker(int c): bool {
+        return this->column() == 0 && this->at(0) == c && this->at(1) == c && this->at(2) == c && self::whiteOrEnd(this->at(3));
+    }
+
+    private function atDocumentStart(): bool {
+        return this->atMarker(self::DASH);
+    }
+
+    private function atDocumentEnd(): bool {
+        return this->atMarker(self::DOT);
+    }
+
+    // After "...": only a comment may follow on its line.
+    private function finishMarkerLine(): void {
+        this->skipSpaces();
+        if (this->at(0) == self::HASH) {
+            this->skipLine();
+        }
+        if (!self::breakOrEnd(this->at(0))) {
+            throw this->error("unexpected text after '...'");
+        }
+    }
+
+    // --- Documents
+
+    function documents(): Node[] {
+        Node[] documents = [];
+        while (true) {
+            this->skipToContent(true);
+            if (this->at(0) == self::END) {
+                return documents;
+            }
+            bool directives = false;
+            while (this->column() == 0 && this->at(0) == self::PERCENT) {
+                // %YAML and %TAG: read past them.
+                this->skipLine();
+                this->skipToContent(true);
+                directives = true;
+            }
+            if (this->atDocumentStart()) {
+                this->skip(3);
+            } else if (directives) {
+                throw this->error("expected '---' after the directives");
+            } else if (this->atDocumentEnd()) {
+                this->skip(3);
+                this->finishMarkerLine();
+                continue;
+            }
+            this->anchors = {};
+            int line = this->line;
+            int column = this->place();
+            Node root = this->block(-1, false, false);
+            if (root == null) {
+                root = Node::__null("", line, column);
+            }
+            this->skipToContent(true);
+            if (this->atDocumentEnd()) {
+                this->skip(3);
+                this->finishMarkerLine();
+            } else if (this->at(0) != self::END && !this->atDocumentStart()) {
+                throw this->error("unexpected content: it isn't part of the value above (check its indentation), and a new document starts with '---'");
+            }
+            array_push(documents, root);
+        }
+    }
+
+    // --- Block nodes
+
+    // Whether a node starts here, at the start of a line's content, inside a
+    // collection at column `outer`: it must be indented more, except a
+    // sequence that is a mapping's value, which may be at the mapping's own
+    // indentation when `sequenceAtParent`.
+    private function nodeStartsHere(int outer, bool sequenceAtParent): bool {
+        if (this->at(0) == self::END || this->atDocumentStart() || this->atDocumentEnd()) {
+            return false;
+        }
+        int column = this->column();
+        if (column > outer) {
+            return true;
+        }
+        return sequenceAtParent && column == outer && this->atEntry();
+    }
+
+    private function atEntry(): bool {
+        return this->at(0) == self::DASH && self::whiteOrEnd(this->at(1));
+    }
+
+    // The node here or on the lines after, in a collection at column
+    // `outer`; null when there's none (an empty value). `inline` says it
+    // follows a mapping key's ':' on the same line, where a mapping can't
+    // start.
+    private function block(int outer, bool inline, bool sequenceAtParent): Node {
+        this->skipSpaces();
+        if (this->atCommentOrBreak()) {
+            this->skipToContent(true);
+            if (!this->nodeStartsHere(outer, sequenceAtParent)) {
+                return null;
+            }
+            inline = false;
+        }
+        int line = this->line;
+        int column = this->place();
+        // A mapping's indentation is where its first line starts, before
+        // any properties of its first key: &a key: value.
+        int indent = this->column();
+        (string anchor, string tag) = this->properties();
+        if ((anchor != null || tag != null) && this->atCommentOrBreak()) {
+            // The properties belong to the node on the next lines.
+            this->skipToContent(true);
+            if (!this->nodeStartsHere(outer, sequenceAtParent)) {
+                return this->finish(Node::__plain("", line, column), anchor, tag);
+            }
+            if (this->at(0) == self::STAR) {
+                throw this->error("an alias can't have an anchor or tag");
+            }
+            return this->finish(this->block(outer, false, sequenceAtParent), anchor, tag);
+        }
+        int c = this->at(0);
+        if (this->atEntry()) {
+            if (inline) {
+                throw this->error("a sequence can't start on the same line as its key: put each '- ' on a line of its own");
+            }
+            return this->finish(this->sequence(this->column()), anchor, tag);
+        }
+        if (c == self::QUESTION && self::whiteOrEnd(this->at(1))) {
+            throw this->error("explicit keys ('? ') aren't supported");
+        }
+        if (c == self::PIPE || c == self::GREATER) {
+            return this->finish(this->blockScalar(outer), anchor, tag);
+        }
+        if (c == self::STAR && (anchor != null || tag != null)) {
+            throw this->error("an alias can't have an anchor or tag");
+        }
+        // One node on this line, which may be the first key of a mapping.
+        int startLine = this->line;
+        Node first = this->inline(false);
+        bool plain = this->wasPlain;
+        this->skipSpaces();
+        if (this->at(0) == self::COLON && self::whiteOrEnd(this->at(1))) {
+            if (inline) {
+                throw this->error("a mapping can't start on the same line as its key: put it on the next line, indented (or quote a value that holds ': ')");
+            }
+            if (this->line != startLine) {
+                throw new YamlException("a mapping key must be on one line", line, column);
+            }
+            return this->mapping(indent, this->key(first, anchor, tag, line, column));
+        }
+        if (plain && self::breakOrEnd(this->at(0))) {
+            first = this->continuePlain(first, outer, false);
+        }
+        this->skipSpaces();
+        if (!this->atCommentOrBreak()) {
+            throw this->error("unexpected text after the value");
+        }
+        return this->finish(first, anchor, tag);
+    }
+
+    // The anchor (&name) and tag (!tag) before a node, in either order.
+    private function properties(): (string, string) {
+        string anchor = null;
+        string tag = null;
+        while (true) {
+            int c = this->at(0);
+            if (c == self::AMP) {
+                if (anchor != null) {
+                    throw this->error("a node can have only one anchor");
+                }
+                this->advance();
+                anchor = this->name("an anchor");
+            } else if (c == self::BANG) {
+                if (tag != null) {
+                    throw this->error("a node can have only one tag");
+                }
+                tag = this->tag();
+            } else {
+                return (anchor, tag);
+            }
+            this->skipSpaces();
+        }
+    }
+
+    // An anchor's or alias's name: up to a space or a flow indicator.
+    private function name(string what): string {
+        int start = this->pos;
+        while (!self::whiteOrEnd(this->at(0)) && !self::flowIndicator(this->at(0))) {
+            this->advance();
+        }
+        if (this->pos == start) {
+            throw this->error(what + " needs a name");
+        }
+        return this->slice(start, this->pos);
+    }
+
+    private function tag(): string {
+        int start = this->pos;
+        this->advance();
+        if (this->at(0) == self::LESS) {
+            // Verbatim: !<tag:yaml.org,2002:str>
+            while (this->at(0) != self::GREATER) {
+                if (self::breakOrEnd(this->at(0))) {
+                    throw this->error("this '!<' tag isn't closed with '>'");
+                }
+                this->advance();
+            }
+            this->advance();
+        } else {
+            while (!self::whiteOrEnd(this->at(0)) && !self::flowIndicator(this->at(0))) {
+                this->advance();
+            }
+        }
+        return this->slice(start, this->pos);
+    }
+
+    // A mapping key: a scalar or an alias to one, with its properties.
+    private function key(Node node, string anchor, string tag, int line, int column): Node {
+        if (!node->isScalar()) {
+            throw new YamlException("a mapping key must be a scalar, not a sequence or mapping", line, column);
+        }
+        if (anchor != null || tag != null) {
+            return this->finish(node, anchor, tag);
+        }
+        if (node->__isPlain()) {
+            return this->resolve(node);
+        }
+        return node;
+    }
+
+    // At a mapping's first ':', its first key read.
+    private function mapping(int indent, Node firstKey): Node {
+        Node mapping = Node::__mapping(firstKey->line(), firstKey->column());
+        Node[] merges = [];
+        Node key = firstKey;
+        while (true) {
+            int line = this->line;
+            int column = this->place();
+            this->advance();
+            Node value = this->block(indent, true, true) ?? Node::__null("", line, column);
+            this->entry(mapping, key, value, merges);
+            this->skipToContent(true);
+            if (!this->nodeStartsHere(indent - 1, false)) {
+                break;
+            }
+            if (this->column() > indent) {
+                throw this->error("this line is indented more than the mapping's keys (is a ':' missing on the line above?)");
+            }
+            key = this->nextKey();
+        }
+        this->merge(mapping, merges);
+        return mapping;
+    }
+
+    // A block mapping's next key, at the start of a line, and its ':'.
+    private function nextKey(): Node {
+        int line = this->line;
+        int column = this->place();
+        if (this->atEntry()) {
+            throw this->error("expected a mapping key, but found a sequence entry ('- ') at the keys' indentation");
+        }
+        if (this->at(0) == self::QUESTION && self::whiteOrEnd(this->at(1))) {
+            throw this->error("explicit keys ('? ') aren't supported");
+        }
+        if (this->at(0) == self::COLON && self::whiteOrEnd(this->at(1))) {
+            throw this->error("a mapping entry needs a key before its ':'");
+        }
+        (string anchor, string tag) = this->properties();
+        int c = this->at(0);
+        if (c == self::PIPE || c == self::GREATER) {
+            throw this->error("a mapping key can't be a block scalar");
+        }
+        Node key = this->inline(false);
+        this->skipSpaces();
+        if (!(this->at(0) == self::COLON && self::whiteOrEnd(this->at(1)))) {
+            if (this->line != line) {
+                throw new YamlException("a mapping key must be on one line", line, column);
+            }
+            throw this->error("expected ':' after the mapping key (every line at this indentation is a key: value entry)");
+        }
+        if (this->line != line) {
+            throw new YamlException("a mapping key must be on one line", line, column);
+        }
+        return this->key(key, anchor, tag, line, column);
+    }
+
+    // At a sequence's first '- ', at column `indent`.
+    private function sequence(int indent): Node {
+        Node sequence = Node::__sequence(this->line, this->place());
+        while (true) {
+            int line = this->line;
+            int column = this->place();
+            this->advance();
+            Node item = this->block(indent, false, false) ?? Node::__null("", line, column);
+            sequence->__push(item);
+            this->skipToContent(true);
+            if (!this->nodeStartsHere(indent - 1, false)) {
+                break;
+            }
+            if (this->column() == indent && this->atEntry()) {
+                continue;
+            }
+            if (this->column() > indent) {
+                throw this->error("this line is indented more than the sequence's '- ' entries");
+            }
+            break;
+        }
+        return sequence;
+    }
+
+    // Adds `key: value` to the mapping; a merge key (<<) adds its mappings'
+    // entries at the end, under the ones the mapping gives itself.
+    private function entry(Node mapping, Node key, Node value, Node[] merges): void {
+        if (key->type() == NodeType::String && key->text() == "<<" && key->tag() == null) {
+            if (value->type() == NodeType::Mapping) {
+                array_push(merges, value);
+                return;
+            }
+            if (value->type() == NodeType::Sequence) {
+                foreach (value->items() as item) {
+                    if (item->type() != NodeType::Mapping) {
+                        throw new YamlException("a merge key (<<) takes a mapping, or a sequence of mappings", item->line(), item->column());
+                    }
+                    array_push(merges, item);
+                }
+                return;
+            }
+            throw new YamlException("a merge key (<<) takes a mapping, or a sequence of mappings", value->line(), value->column());
+        }
+        string name = key->text() ?? "";
+        if (mapping->has(name)) {
+            Node first = mapping->get(name);
+            throw new YamlException(f"duplicate key \"{name}\" (its first value is at line {first->line()})", key->line(), key->column());
+        }
+        mapping->__set(name, value);
+    }
+
+    // The entries of the merged mappings that the mapping doesn't have;
+    // the first mapping listed wins.
+    private function merge(Node mapping, Node[] merges): void {
+        foreach (merges as source) {
+            foreach (source->keys() as name) {
+                if (!mapping->has(name)) {
+                    mapping->__set(name, source->get(name));
+                }
+            }
+        }
+    }
+
+    // --- Inline nodes: on one line, in block or flow context
+
+    // A flow collection, an alias, a quoted scalar, or a plain scalar's
+    // first line.
+    private function inline(bool flow): Node {
+        this->wasPlain = false;
+        this->wasJsonLike = false;
+        int c = this->at(0);
+        if (c == self::LBRACKET || c == self::LBRACE) {
+            Node collection = c == self::LBRACKET ? this->flowSequence() : this->flowMapping();
+            // Its items set these; they're about the collection itself.
+            this->wasPlain = false;
+            this->wasJsonLike = true;
+            return collection;
+        }
+        if (c == self::STAR) {
+            int line = this->line;
+            int column = this->place();
+            this->advance();
+            string name = this->name("an alias");
+            if (!map_key_exists(name, this->anchors)) {
+                throw new YamlException(f"unknown alias *{name}: there's no &{name} anchor before it", line, column);
+            }
+            return this->anchors[name];
+        }
+        if (c == self::DQUOTE) {
+            this->wasJsonLike = true;
+            return this->doubleQuoted();
+        }
+        if (c == self::QUOTE) {
+            this->wasJsonLike = true;
+            return this->singleQuoted();
+        }
+        if (!this->plainStarts(flow)) {
+            if (self::breakOrEnd(c)) {
+                throw this->error("expected a value");
+            }
+            string character = this->slice(this->pos, this->pos + 1);
+            if (c == self::AT || c == self::BACKTICK || c == self::PERCENT) {
+                throw this->error(f"a plain value can't start with '{character}': quote it");
+            }
+            throw this->error(f"unexpected '{character}'");
+        }
+        this->wasPlain = true;
+        return this->plainLine(flow);
+    }
+
+    // Whether a plain scalar can start here: not with an indicator, except
+    // -, ?, or : followed by a character that isn't a space.
+    private function plainStarts(bool flow): bool {
+        int c = this->at(0);
+        if (self::whiteOrEnd(c)) {
+            return false;
+        }
+        if (c == self::DASH || c == self::QUESTION || c == self::COLON) {
+            int next = this->at(1);
+            return !self::whiteOrEnd(next) && !(flow && self::flowIndicator(next));
+        }
+        return !(self::flowIndicator(c) || c == self::HASH || c == self::AMP || c == self::STAR || c == self::BANG
+            || c == self::PIPE || c == self::GREATER || c == self::QUOTE || c == self::DQUOTE || c == self::PERCENT
+            || c == self::AT || c == self::BACKTICK);
+    }
+
+    // A plain scalar's text up to the end of the line, a ": ", or a " #"
+    // comment (and in flow context, a flow indicator), without trailing
+    // spaces.
+    private function plainLine(bool flow): Node {
+        int line = this->line;
+        int column = this->place();
+        int start = this->pos;
+        int end = this->pos;
+        while (true) {
+            int c = this->at(0);
+            if (self::breakOrEnd(c)) {
+                break;
+            }
+            if (c == self::COLON) {
+                int next = this->at(1);
+                if (self::whiteOrEnd(next) || (flow && self::flowIndicator(next))) {
+                    break;
+                }
+            }
+            if (flow && self::flowIndicator(c)) {
+                break;
+            }
+            if (c == self::HASH && this->pos > start && self::blank(to_int(this->data[this->pos - 1]))) {
+                break;
+            }
+            this->advance();
+            if (!self::blank(c)) {
+                end = this->pos;
+            }
+        }
+        return Node::__plain(this->slice(start, end), line, column);
+    }
+
+    // A plain scalar's later lines, folded into it: a line break becomes a
+    // space, and each empty line a line break. In block context its lines
+    // must be indented more than `outer`.
+    private function continuePlain(Node first, int outer, bool flow): Node {
+        string[] parts = [first->text()];
+        while (this->at(0) == self::LF) {
+            int savedPos = this->pos;
+            int savedLine = this->line;
+            int savedStart = this->lineStart;
+            int breaks = 0;
+            while (this->at(0) == self::LF) {
+                this->advance();
+                breaks++;
+                this->skipSpaces();
+            }
+            int c = this->at(0);
+            bool ends = c == self::END || c == self::HASH || this->atDocumentStart() || this->atDocumentEnd()
+                || (!flow && this->column() <= outer) || (flow && (self::flowIndicator(c) || c == self::COLON));
+            if (ends) {
+                this->pos = savedPos;
+                this->line = savedLine;
+                this->lineStart = savedStart;
+                break;
+            }
+            Node more = this->plainLine(flow);
+            if (!flow && this->at(0) == self::COLON) {
+                throw this->error("a mapping can't start inside a multi-line value: indent this line less to make it a key, or quote the value");
+            }
+            array_push(parts, breaks == 1 ? " " : str_repeat("\n", breaks - 1), more->text());
+        }
+        return Node::__plain(implode("", parts), first->line(), first->column());
+    }
+
+    // A "double-quoted" scalar, with its \ escapes.
+    private function doubleQuoted(): Node {
+        int line = this->line;
+        int column = this->place();
+        this->advance();
+        string[] parts = [];
+        int start = this->pos;
+        while (true) {
+            int c = this->at(0);
+            if (c == self::END) {
+                throw new YamlException("this double-quoted string isn't closed", line, column);
+            }
+            if (c == self::DQUOTE) {
+                array_push(parts, this->slice(start, this->pos));
+                this->advance();
+                break;
+            }
+            if (c == self::BACKSLASH) {
+                array_push(parts, this->slice(start, this->pos));
+                this->advance();
+                if (this->at(0) == self::LF) {
+                    // An escaped line break: the lines join with nothing between.
+                    this->advance();
+                    this->skipSpaces();
+                } else {
+                    array_push(parts, this->escape());
+                }
+                start = this->pos;
+                continue;
+            }
+            if (c == self::LF) {
+                array_push(parts, this->slice(start, this->trimmedEnd(start)), this->fold());
+                start = this->pos;
+                continue;
+            }
+            this->advance();
+        }
+        return Node::__string(implode("", parts), line, column);
+    }
+
+    // A 'single-quoted' scalar, where '' is a quote.
+    private function singleQuoted(): Node {
+        int line = this->line;
+        int column = this->place();
+        this->advance();
+        string[] parts = [];
+        int start = this->pos;
+        while (true) {
+            int c = this->at(0);
+            if (c == self::END) {
+                throw new YamlException("this single-quoted string isn't closed", line, column);
+            }
+            if (c == self::QUOTE) {
+                array_push(parts, this->slice(start, this->pos));
+                this->advance();
+                if (this->at(0) != self::QUOTE) {
+                    break;
+                }
+                // '' is one quote, which this keeps as the next text.
+                start = this->pos;
+                this->advance();
+                continue;
+            }
+            if (c == self::LF) {
+                array_push(parts, this->slice(start, this->trimmedEnd(start)), this->fold());
+                start = this->pos;
+                continue;
+            }
+            this->advance();
+        }
+        return Node::__string(implode("", parts), line, column);
+    }
+
+    // Where the text from `start` ends without its trailing spaces.
+    private function trimmedEnd(int start): int {
+        int end = this->pos;
+        while (end > start && self::blank(to_int(this->data[end - 1]))) {
+            end--;
+        }
+        return end;
+    }
+
+    // At a line break inside a quoted scalar: past it, the empty lines
+    // after, and the next line's indentation. A space, or a line break for
+    // each empty line.
+    private function fold(): string {
+        int breaks = 0;
+        while (this->at(0) == self::LF) {
+            this->advance();
+            breaks++;
+            if (this->atDocumentStart() || this->atDocumentEnd()) {
+                throw this->error("a document marker can't be inside a quoted string");
+            }
+            this->skipSpaces();
+        }
+        return breaks == 1 ? " " : str_repeat("\n", breaks - 1);
+    }
+
+    // After a backslash: the escaped character.
+    private function escape(): string {
+        int c = this->at(0);
+        if (c == self::END) {
+            throw this->error("a '\\' needs a character after it");
+        }
+        string character = this->slice(this->pos, this->pos + 1);
+        this->advance();
+        if (c == 110) { return "\n"; }
+        if (c == 116 || c == self::TAB) { return "\t"; }
+        if (c == 114) { return "\r"; }
+        if (c == self::DQUOTE) { return "\""; }
+        if (c == self::BACKSLASH) { return "\\"; }
+        if (c == 47) { return "/"; }
+        if (c == self::SPACE) { return " "; }
+        if (c == 97) { return self::character(7); }
+        if (c == 98) { return self::character(8); }
+        if (c == 118) { return self::character(11); }
+        if (c == 102) { return self::character(12); }
+        if (c == 101) { return self::character(27); }
+        if (c == 78) { return self::character(133); }
+        if (c == 95) { return self::character(160); }
+        if (c == 76) { return self::character(8232); }
+        if (c == 80) { return self::character(8233); }
+        if (c == 120) { return this->escapedCode(2); }
+        if (c == 117) { return this->escapedCode(4); }
+        if (c == 85) { return this->escapedCode(8); }
+        if (c == 48) {
+            throw this->error("\\0 can't be read: a qiq string can't hold a 0 byte");
+        }
+        throw this->error(f"unknown escape \\{character}");
+    }
+
+    // \x, \u, or \U's `digits` hex digits, as the character they code.
+    private function escapedCode(int digits): string {
+        int code = 0;
+        int done = 0;
+        while (done < digits) {
+            int c = this->at(0);
+            int value = -1;
+            if (c >= 48 && c <= 57) {
+                value = c - 48;
+            } else if (c >= 97 && c <= 102) {
+                value = c - 87;
+            } else if (c >= 65 && c <= 70) {
+                value = c - 55;
+            }
+            if (value < 0) {
+                throw this->error(f"expected {digits} hex digits in this escape");
+            }
+            code = code * 16 + value;
+            this->advance();
+            done++;
+        }
+        if (code == 0) {
+            throw this->error("this escape is a 0 byte, which a qiq string can't hold");
+        }
+        if (code > 1114111 || (code >= 55296 && code <= 57343)) {
+            throw this->error("this escape isn't a Unicode character");
+        }
+        return self::character(code);
+    }
+
+    // The character with code point `code`, as UTF-8.
+    private static function character(int code): string {
+        byte[] bytes = [];
+        if (code < 128) {
+            array_push(bytes, to_byte(code));
+        } else if (code < 2048) {
+            array_push(bytes, to_byte(192 | (code >> 6)), to_byte(128 | (code & 63)));
+        } else if (code < 65536) {
+            array_push(bytes, to_byte(224 | (code >> 12)), to_byte(128 | ((code >> 6) & 63)), to_byte(128 | (code & 63)));
+        } else {
+            array_push(bytes, to_byte(240 | (code >> 18)), to_byte(128 | ((code >> 12) & 63)), to_byte(128 | ((code >> 6) & 63)), to_byte(128 | (code & 63)));
+        }
+        return bytes_to_string(bytes);
+    }
+
+    // --- Block scalars
+
+    // At | (literal) or > (folded), in a collection at column `outer`.
+    private function blockScalar(int outer): Node {
+        int line = this->line;
+        int column = this->place();
+        bool folded = this->at(0) == self::GREATER;
+        this->advance();
+        int explicit = 0;
+        // -1 strips the final line breaks, 1 keeps them all, 0 keeps one.
+        int chomping = 0;
+        int read = 0;
+        while (read < 2) {
+            int c = this->at(0);
+            if (c >= 49 && c <= 57 && explicit == 0) {
+                explicit = c - 48;
+            } else if ((c == self::DASH || c == self::PLUS) && chomping == 0) {
+                chomping = c == self::DASH ? -1 : 1;
+            } else {
+                break;
+            }
+            this->advance();
+            read++;
+        }
+        this->skipSpaces();
+        if (this->at(0) == self::HASH) {
+            this->skipLine();
+        }
+        if (!self::breakOrEnd(this->at(0))) {
+            throw this->error("expected the end of the line after the block scalar's indicator (| or >, then optionally 1-9 and - or +)");
+        }
+        if (this->at(0) == self::LF) {
+            this->advance();
+        }
+        int indent = explicit > 0 ? (outer < 0 ? 0 : outer) + explicit : this->detectIndent(outer);
+        // Each line's text without the indentation, and whether a line break
+        // ended it.
+        string[] lines = [];
+        bool[] broken = [];
+        while (this->pos < this->size) {
+            if (this->column() == 0 && (this->atDocumentStart() || this->atDocumentEnd())) {
+                break;
+            }
+            int spaces = 0;
+            while (this->at(spaces) == self::SPACE) {
+                spaces++;
+            }
+            if (indent >= 0 && spaces >= indent) {
+                this->skip(indent);
+            } else {
+                int after = spaces;
+                while (self::blank(this->at(after))) {
+                    after++;
+                }
+                if (!self::breakOrEnd(this->at(after))) {
+                    // Less indented: the scalar has ended.
+                    break;
+                }
+                this->skip(after);
+            }
+            int start = this->pos;
+            this->skipLine();
+            array_push(lines, this->slice(start, this->pos));
+            if (this->at(0) == self::LF) {
+                this->advance();
+                array_push(broken, true);
+            } else {
+                array_push(broken, false);
+            }
+        }
+        int last = -1;
+        foreach (lines as index => text) {
+            if (text != "") {
+                last = index;
+            }
+        }
+        string body = "";
+        if (last >= 0) {
+            body = folded ? self::foldLines(lines, last) : implode("\n", array_slice(lines, 0, last + 1));
+        }
+        // The line breaks after the last line with text.
+        int trailing = 0;
+        foreach (broken as index => ended) {
+            if (index >= last && ended) {
+                trailing++;
+            }
+        }
+        if (chomping == -1 || (last < 0 && chomping == 0)) {
+            trailing = 0;
+        } else if (chomping == 0 && trailing > 1) {
+            trailing = 1;
+        }
+        return Node::__string(body + str_repeat("\n", trailing), line, column);
+    }
+
+    // The indentation of a block scalar's first line with text, from here,
+    // or -1 when it has none (it's empty).
+    private function detectIndent(int outer): int {
+        int index = this->pos;
+        while (index < this->size) {
+            int spaces = 0;
+            while (index + spaces < this->size && this->data[index + spaces] == 32) {
+                spaces++;
+            }
+            int next = index + spaces;
+            if (next >= this->size) {
+                return -1;
+            }
+            if (this->data[next] == 10) {
+                index = next + 1;
+                continue;
+            }
+            if (spaces <= outer) {
+                return -1;
+            }
+            return spaces;
+        }
+        return -1;
+    }
+
+    // A folded (>) scalar's lines up to `last`: a line break between two
+    // lines becomes a space, unless one is more indented than the rest (or
+    // there are empty lines between them, which each stay a line break).
+    private static function foldLines(string[] lines, int last): string {
+        string[] parts = [];
+        bool started = false;
+        bool previousMore = false;
+        int empty = 0;
+        foreach (array_slice(lines, 0, last + 1) as text) {
+            if (text == "") {
+                empty++;
+                continue;
+            }
+            bool more = str_starts_with(text, " ") || str_starts_with(text, "\t");
+            if (!started) {
+                array_push(parts, str_repeat("\n", empty));
+                started = true;
+            } else if (!more && !previousMore) {
+                array_push(parts, empty == 0 ? " " : str_repeat("\n", empty));
+            } else {
+                array_push(parts, str_repeat("\n", empty + 1));
+            }
+            array_push(parts, text);
+            previousMore = more;
+            empty = 0;
+        }
+        return implode("", parts);
+    }
+
+    // --- Flow collections
+
+    private function flowNode(): Node {
+        this->skipToContent(false);
+        int line = this->line;
+        int column = this->place();
+        (string anchor, string tag) = this->properties();
+        this->skipToContent(false);
+        int c = this->at(0);
+        if ((anchor != null || tag != null) && (c == self::COMMA || c == self::RBRACKET || c == self::RBRACE || c == self::COLON)) {
+            this->wasJsonLike = false;
+            return this->finish(Node::__plain("", line, column), anchor, tag);
+        }
+        if (c == self::STAR && (anchor != null || tag != null)) {
+            throw this->error("an alias can't have an anchor or tag");
+        }
+        Node node = this->inline(true);
+        if (this->wasPlain) {
+            node = this->continuePlain(node, -1, true);
+        }
+        return this->finish(node, anchor, tag);
+    }
+
+    // Whether the ':' here starts a flow mapping value: followed by a space
+    // or flow indicator, or straight after a quoted key, as in JSON.
+    private function atFlowValue(bool afterJsonLike): bool {
+        if (this->at(0) != self::COLON) {
+            return false;
+        }
+        int next = this->at(1);
+        return afterJsonLike || self::whiteOrEnd(next) || self::flowIndicator(next);
+    }
+
+    // After a flow mapping's ':': its value, or null when there's none.
+    private function flowValue(int line, int column): Node {
+        this->skipToContent(false);
+        int c = this->at(0);
+        if (c == self::COMMA || c == self::RBRACKET || c == self::RBRACE) {
+            return Node::__null("", line, column);
+        }
+        return this->flowNode();
+    }
+
+    private function flowSequence(): Node {
+        int line = this->line;
+        int column = this->place();
+        Node sequence = Node::__sequence(line, column);
+        this->advance();
+        while (true) {
+            this->skipToContent(false);
+            int c = this->at(0);
+            if (c == self::RBRACKET) {
+                this->advance();
+                return sequence;
+            }
+            if (c == self::END) {
+                throw new YamlException("this '[' isn't closed with ']'", line, column);
+            }
+            if (c == self::COMMA) {
+                throw this->error("expected a value before ','");
+            }
+            int itemLine = this->line;
+            int itemColumn = this->place();
+            Node item = this->flowNode();
+            bool jsonLike = this->wasJsonLike;
+            this->skipToContent(false);
+            if (this->atFlowValue(jsonLike)) {
+                // [key: value] is a sequence of a single-entry mapping.
+                this->advance();
+                Node pair = Node::__mapping(itemLine, itemColumn);
+                Node[] merges = [];
+                this->entry(pair, this->key(item, null, null, itemLine, itemColumn), this->flowValue(itemLine, itemColumn), merges);
+                this->merge(pair, merges);
+                item = pair;
+                this->skipToContent(false);
+            }
+            sequence->__push(item);
+            c = this->at(0);
+            if (c == self::COMMA) {
+                this->advance();
+            } else if (c != self::RBRACKET) {
+                if (c == self::END) {
+                    throw new YamlException("this '[' isn't closed with ']'", line, column);
+                }
+                throw this->error("expected ',' or ']' in this flow sequence");
+            }
+        }
+    }
+
+    private function flowMapping(): Node {
+        int line = this->line;
+        int column = this->place();
+        Node mapping = Node::__mapping(line, column);
+        Node[] merges = [];
+        this->advance();
+        while (true) {
+            this->skipToContent(false);
+            int c = this->at(0);
+            if (c == self::RBRACE) {
+                this->advance();
+                break;
+            }
+            if (c == self::END) {
+                throw new YamlException("this '{' isn't closed with '}'", line, column);
+            }
+            if (c == self::COMMA) {
+                throw this->error("expected a key before ','");
+            }
+            if (c == self::QUESTION && self::whiteOrEnd(this->at(1))) {
+                throw this->error("explicit keys ('? ') aren't supported");
+            }
+            if (this->atFlowValue(false)) {
+                throw this->error("a mapping entry needs a key before its ':'");
+            }
+            int keyLine = this->line;
+            int keyColumn = this->place();
+            Node key = this->key(this->flowNode(), null, null, keyLine, keyColumn);
+            bool jsonLike = this->wasJsonLike;
+            this->skipToContent(false);
+            Node value = null;
+            if (this->atFlowValue(jsonLike)) {
+                this->advance();
+                value = this->flowValue(keyLine, keyColumn);
+            } else {
+                value = Node::__null("", keyLine, keyColumn);
+            }
+            this->entry(mapping, key, value, merges);
+            this->skipToContent(false);
+            c = this->at(0);
+            if (c == self::COMMA) {
+                this->advance();
+            } else if (c != self::RBRACE) {
+                if (c == self::END) {
+                    throw new YamlException("this '{' isn't closed with '}'", line, column);
+                }
+                throw this->error("expected ',' or '}' in this flow mapping");
+            }
+        }
+        this->merge(mapping, merges);
+        return mapping;
+    }
+
+    // --- Types
+
+    // A node with its properties applied: a plain scalar typed by its tag,
+    // or by the core schema; then recorded under its anchor.
+    private function finish(Node node, string anchor, string tag): Node {
+        Node result = node;
+        if (tag != null) {
+            result = this->tagged(node, tag);
+        } else if (node->__isPlain()) {
+            result = this->resolve(node);
+        }
+        if (anchor != null) {
+            this->anchors[anchor] = result;
+        }
+        return result;
+    }
+
+    // A plain scalar typed as YAML 1.2's core schema says.
+    private function resolve(Node raw): Node {
+        string text = raw->text();
+        int line = raw->line();
+        int column = raw->column();
+        if (text == "" || text == "~" || text == "null" || text == "Null" || text == "NULL") {
+            return Node::__null(text, line, column);
+        }
+        if (text == "true" || text == "True" || text == "TRUE") {
+            return Node::__bool(true, text, line, column);
+        }
+        if (text == "false" || text == "False" || text == "FALSE") {
+            return Node::__bool(false, text, line, column);
+        }
+        ?int whole = self::parseInt(text);
+        if (whole != null) {
+            return Node::__int(whole, text, line, column);
+        }
+        ?double real = self::parseFloat(text);
+        if (real != null) {
+            return Node::__float(real, text, line, column);
+        }
+        return Node::__string(text, line, column);
+    }
+
+    // A scalar with an explicit tag.
+    private function tagged(Node node, string tag): Node {
+        string name = tag;
+        if (str_starts_with(tag, "!<")) {
+            name = substr(tag, 2, len(tag) - 3);
+        } else if (str_starts_with(tag, "!!")) {
+            name = "tag:yaml.org,2002:" + substr(tag, 2);
+        }
+        Node result = node;
+        if (name == "tag:yaml.org,2002:seq" || name == "tag:yaml.org,2002:map") {
+            NodeType wanted = name == "tag:yaml.org,2002:seq" ? NodeType::Sequence : NodeType::Mapping;
+            if (node->__isPlain() && node->text() == "") {
+                result = wanted == NodeType::Sequence ? Node::__sequence(node->line(), node->column()) : Node::__mapping(node->line(), node->column());
+            } else if (node->type() != wanted) {
+                throw new YamlException(f"{tag} needs a {wanted == NodeType::Sequence ? "sequence" : "mapping"}", node->line(), node->column());
+            }
+        } else if (str_starts_with(name, "tag:yaml.org,2002:") || name == "!") {
+            if (!node->isScalar()) {
+                if (name != "!") {
+                    string kind = substr(name, 18);
+                    if (kind == "str" || kind == "int" || kind == "float" || kind == "bool" || kind == "null") {
+                        throw new YamlException(f"{tag} needs a scalar", node->line(), node->column());
+                    }
+                }
+            } else {
+                result = this->scalarTagged(node, name, tag);
+            }
+        } else if (node->__isPlain()) {
+            // A tag of the application's own (!Ref): typed as usual.
+            result = this->resolve(node);
+        }
+        result->__setTag(tag);
+        return result;
+    }
+
+    private function scalarTagged(Node node, string name, string tag): Node {
+        string text = node->text();
+        int line = node->line();
+        int column = node->column();
+        if (name == "!" || name == "tag:yaml.org,2002:str" || name == "tag:yaml.org,2002:binary" || name == "tag:yaml.org,2002:timestamp") {
+            return Node::__string(text, line, column);
+        }
+        if (name == "tag:yaml.org,2002:null") {
+            return Node::__null(text, line, column);
+        }
+        if (name == "tag:yaml.org,2002:bool") {
+            string lower = strtolower(text);
+            if (lower != "true" && lower != "false") {
+                throw new YamlException(f"{tag} needs true or false, not \"{text}\"", line, column);
+            }
+            return Node::__bool(lower == "true", text, line, column);
+        }
+        if (name == "tag:yaml.org,2002:int") {
+            ?int whole = self::parseInt(text);
+            if (whole == null) {
+                throw new YamlException(f"{tag} needs an int, not \"{text}\"", line, column);
+            }
+            return Node::__int(whole, text, line, column);
+        }
+        if (name == "tag:yaml.org,2002:float") {
+            ?double real = self::parseFloat(text);
+            if (real != null) {
+                return Node::__float(real, text, line, column);
+            }
+            ?int whole = self::parseInt(text);
+            if (whole == null) {
+                throw new YamlException(f"{tag} needs a number, not \"{text}\"", line, column);
+            }
+            return Node::__float(to_double(whole), text, line, column);
+        }
+        // Another standard tag (!!set, !!omap, ...): typed as usual.
+        if (node->__isPlain()) {
+            return this->resolve(node);
+        }
+        return node;
+    }
+
+    // An int as the core schema writes one: 42, -7, +3, 0o17, or 0x1F.
+    private static function parseInt(string text): ?int {
+        byte[] bytes = string_to_bytes(text);
+        int count = len(bytes);
+        if (count > 2 && bytes[0] == 48 && (bytes[1] == 111 || bytes[1] == 120)) {
+            int radix = bytes[1] == 111 ? 8 : 16;
+            int value = 0;
+            int index = 2;
+            while (index < count) {
+                int c = to_int(bytes[index]);
+                int digit = -1;
+                if (c >= 48 && c <= 57) {
+                    digit = c - 48;
+                } else if (radix == 16 && c >= 97 && c <= 102) {
+                    digit = c - 87;
+                } else if (radix == 16 && c >= 65 && c <= 70) {
+                    digit = c - 55;
+                }
+                if (digit < 0 || digit >= radix || value > (9223372036854775807 - digit) / radix) {
+                    return null;
+                }
+                value = value * radix + digit;
+                index++;
+            }
+            return value;
+        }
+        int start = count > 0 && (bytes[0] == 45 || bytes[0] == 43) ? 1 : 0;
+        if (start == count) {
+            return null;
+        }
+        int index = start;
+        while (index < count) {
+            if (bytes[index] < 48 || bytes[index] > 57) {
+                return null;
+            }
+            index++;
+        }
+        try {
+            return to_int(text);
+        } catch (InvalidArgumentException e) {
+            // Too big for an int: it's read as a float.
+            return null;
+        }
+    }
+
+    // A float as the core schema writes one: 1.5, -.5, 2e10, 6.02E+23,
+    // .inf, -.Inf, or .nan.
+    private static function parseFloat(string text): ?double {
+        string unsigned = text;
+        bool negative = false;
+        if (str_starts_with(text, "-") || str_starts_with(text, "+")) {
+            unsigned = substr(text, 1);
+            negative = str_starts_with(text, "-");
+        }
+        if (unsigned == ".inf" || unsigned == ".Inf" || unsigned == ".INF") {
+            return negative ? -1.0 / 0.0 : 1.0 / 0.0;
+        }
+        if (text == ".nan" || text == ".NaN" || text == ".NAN") {
+            return 0.0 / 0.0;
+        }
+        // [0-9]* ( . [0-9]* )? ( [eE] [-+]? [0-9]+ )?, with a digit before the exponent.
+        byte[] bytes = string_to_bytes(unsigned);
+        int count = len(bytes);
+        int index = 0;
+        int digits = 0;
+        while (index < count && bytes[index] >= 48 && bytes[index] <= 57) {
+            index++;
+            digits++;
+        }
+        if (index < count && bytes[index] == 46) {
+            index++;
+            while (index < count && bytes[index] >= 48 && bytes[index] <= 57) {
+                index++;
+                digits++;
+            }
+        }
+        if (digits == 0) {
+            return null;
+        }
+        if (index < count && (bytes[index] == 101 || bytes[index] == 69)) {
+            index++;
+            if (index < count && (bytes[index] == 45 || bytes[index] == 43)) {
+                index++;
+            }
+            int exponent = 0;
+            while (index < count && bytes[index] >= 48 && bytes[index] <= 57) {
+                index++;
+                exponent++;
+            }
+            if (exponent == 0) {
+                return null;
+            }
+        }
+        if (index != count) {
+            return null;
+        }
+        return to_double(text);
+    }
+}
