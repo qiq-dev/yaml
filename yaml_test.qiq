@@ -225,7 +225,7 @@ function test_decoding_into_classes(Test t): void {
 function test_json_of_keys_and_specials(Test t): void {
     t->equal(json("1: one\ntrue: two\n\"q\": 3\n"), "{\"1\":\"one\",\"true\":\"two\",\"q\":3}");
     t->equal(json("s: \"line\\nbreak \\\"quoted\\\"\"\n"), "{\"s\":\"line\\nbreak \\\"quoted\\\"\"}");
-    t->equal(yaml_error("") , "no error");
+    t->equal(yaml_error(""), "no error");
     try {
         yaml_to_json("a: .inf\n");
         t->fail("expected YamlException");
