@@ -1,6 +1,7 @@
 import Test from "std/testing";
 import file_put_contents, unlink from "std/file";
-import yaml_parse, yaml_parse_all, yaml_parse_file, yaml_to_json, yaml_encode, yaml_encode_all, json_to_yaml, Node, NodeType, YamlException from "github.com/qiq-dev/yaml";
+import yaml_parse, yaml_parse_all, yaml_parse_file, yaml_to_json, yaml_encode, yaml_encode_all, json_to_yaml, Node,
+    NodeType, YamlException from "github.com/qiq-dev/yaml";
 
 // The message of the YamlException that parsing `text` throws.
 function yaml_error(string text): string {
@@ -36,13 +37,15 @@ function test_empty_values(Test t): void {
 function test_flow_collections(Test t): void {
     t->equal(json("a: [1, [2, 3], {x: y}]\nb: {k: v, 'q': \"r\", empty: }\nc: []\nd: {}\n"),
         "{\"a\":[1,[2,3],{\"x\":\"y\"}],\"b\":{\"k\":\"v\",\"q\":\"r\",\"empty\":null},\"c\":[],\"d\":{}}");
-    t->equal(json("a: [\n  one,\n  two,  # a comment\n]\nb: {\"x\":1,\"y\":2}\n"), "{\"a\":[\"one\",\"two\"],\"b\":{\"x\":1,\"y\":2}}");
+    t->equal(json("a: [\n  one,\n  two,  # a comment\n]\nb: {\"x\":1,\"y\":2}\n"),
+        "{\"a\":[\"one\",\"two\"],\"b\":{\"x\":1,\"y\":2}}");
     t->equal(json("- [a: 1, b]\n"), "[[{\"a\":1},\"b\"]]");
     t->equal(json("{a: b}"), "{\"a\":\"b\"}");
 }
 
 function test_comments(Test t): void {
-    t->equal(json("# top\na: 1 # trailing\n# between\n  # indented\nb: 'x # kept'\nc: x#y\n"), "{\"a\":1,\"b\":\"x # kept\",\"c\":\"x#y\"}");
+    t->equal(json("# top\na: 1 # trailing\n# between\n  # indented\nb: 'x # kept'\nc: x#y\n"),
+        "{\"a\":1,\"b\":\"x # kept\",\"c\":\"x#y\"}");
 }
 
 function test_documents(Test t): void {
@@ -53,7 +56,8 @@ function test_documents(Test t): void {
     t->equal(json("%YAML 1.2\n---\na: 1\n...\n"), "{\"a\":1}");
     t->equal(json("--- |\n  block\n"), "\"block\\n\"");
     t->equal(len(yaml_parse_all("")), 0);
-    t->equal(yaml_error("a: 1\n---\nb: 2\n"), "line 3, column 1: the text holds 2 documents; read them with yaml_parse_all");
+    t->equal(yaml_error("a: 1\n---\nb: 2\n"),
+        "line 3, column 1: the text holds 2 documents; read them with yaml_parse_all");
 }
 
 // --- Scalars
@@ -89,8 +93,10 @@ function test_core_schema_types(Test t): void {
 
 function test_plain_scalars(Test t): void {
     t->equal(json("a: this is\n  a long\n\n  value\nb: x\n"), "{\"a\":\"this is a long\\nvalue\",\"b\":\"x\"}");
-    t->equal(json("url: http://example.com:8080/x\ntime: 12:30\nkey:with:colons: v\n"), "{\"url\":\"http://example.com:8080/x\",\"time\":\"12:30\",\"key:with:colons\":\"v\"}");
-    t->equal(json("a: -dash\nb: ?q\nc: :colon\nd: trailing   \n"), "{\"a\":\"-dash\",\"b\":\"?q\",\"c\":\":colon\",\"d\":\"trailing\"}");
+    t->equal(json("url: http://example.com:8080/x\ntime: 12:30\nkey:with:colons: v\n"),
+        "{\"url\":\"http://example.com:8080/x\",\"time\":\"12:30\",\"key:with:colons\":\"v\"}");
+    t->equal(json("a: -dash\nb: ?q\nc: :colon\nd: trailing   \n"),
+        "{\"a\":\"-dash\",\"b\":\"?q\",\"c\":\":colon\",\"d\":\"trailing\"}");
     t->equal(json("name: Zoë\ncity: 東京\n"), "{\"name\":\"Zoë\",\"city\":\"東京\"}");
 }
 
@@ -105,7 +111,8 @@ function test_quoted_scalars(Test t): void {
 }
 
 function test_literal_block_scalars(Test t): void {
-    t->equal(yaml_parse("a: |\n  line 1\n  line 2\n\n  line 4\nb: next\n")->get("a")->string(), "line 1\nline 2\n\nline 4\n");
+    t->equal(yaml_parse("a: |\n  line 1\n  line 2\n\n  line 4\nb: next\n")->get("a")->string(),
+        "line 1\nline 2\n\nline 4\n");
     Node chomped = yaml_parse("strip: |-\n  text\n\nclip: |\n  text\n\nkeep: |+\n  text\n\nend: 1\n");
     t->equal(chomped->get("strip")->string(), "text");
     t->equal(chomped->get("clip")->string(), "text\n");
@@ -118,7 +125,8 @@ function test_literal_block_scalars(Test t): void {
 }
 
 function test_folded_block_scalars(Test t): void {
-    t->equal(yaml_parse("a: >\n  folded\n  text\n\n  new paragraph\n")->get("a")->string(), "folded text\nnew paragraph\n");
+    t->equal(yaml_parse("a: >\n  folded\n  text\n\n  new paragraph\n")->get("a")->string(),
+        "folded text\nnew paragraph\n");
     t->equal(yaml_parse("a: >\n  one\n    indented\n  three\n")->get("a")->string(), "one\n  indented\nthree\n");
     t->equal(yaml_parse("a: >-\n  x\n  y\n")->get("a")->string(), "x y");
 }
@@ -244,11 +252,16 @@ function test_line_endings_and_bom(Test t): void {
 
 function test_syntax_errors(Test t): void {
     t->equal(yaml_error("a:\n\tb: 1\n"), "line 2, column 1: a tab can't be used for indentation; indent with spaces");
-    t->equal(yaml_error("a: 1\n  b: 2\n"), "line 2, column 4: a mapping can't start inside a multi-line value: indent this line less to make it a key, or quote the value");
-    t->equal(yaml_error("a:\n    b: 1\n  c: 2\n"), "line 3, column 3: this line is indented more than the mapping's keys (is a ':' missing on the line above?)");
-    t->equal(yaml_error("a: 1\nb\n"), "line 2, column 2: expected ':' after the mapping key (every line at this indentation is a key: value entry)");
-    t->equal(yaml_error("a: b: c\n"), "line 1, column 5: a mapping can't start on the same line as its key: put it on the next line, indented (or quote a value that holds ': ')");
-    t->equal(yaml_error("a: - b\n"), "line 1, column 4: a sequence can't start on the same line as its key: put each '- ' on a line of its own");
+    t->equal(yaml_error("a: 1\n  b: 2\n"),
+        "line 2, column 4: a mapping can't start inside a multi-line value: indent this line less to make it a key, or quote the value");
+    t->equal(yaml_error("a:\n    b: 1\n  c: 2\n"),
+        "line 3, column 3: this line is indented more than the mapping's keys (is a ':' missing on the line above?)");
+    t->equal(yaml_error("a: 1\nb\n"),
+        "line 2, column 2: expected ':' after the mapping key (every line at this indentation is a key: value entry)");
+    t->equal(yaml_error("a: b: c\n"),
+        "line 1, column 5: a mapping can't start on the same line as its key: put it on the next line, indented (or quote a value that holds ': ')");
+    t->equal(yaml_error("a: - b\n"),
+        "line 1, column 4: a sequence can't start on the same line as its key: put each '- ' on a line of its own");
     t->equal(yaml_error("a: \"x\" y\n"), "line 1, column 8: unexpected text after the value");
     t->equal(yaml_error("a: [1, 2\n"), "line 1, column 4: this '[' isn't closed with ']'");
     t->equal(yaml_error("a: {b: 1\n"), "line 1, column 4: this '{' isn't closed with '}'");
@@ -259,8 +272,10 @@ function test_syntax_errors(Test t): void {
     t->equal(yaml_error("? a\n: b\n"), "line 1, column 1: explicit keys ('? ') aren't supported");
     t->equal(yaml_error("[a]: b\n"), "line 1, column 1: a mapping key must be a scalar, not a sequence or mapping");
     t->equal(yaml_error("a: @x\n"), "line 1, column 4: a plain value can't start with '@': quote it");
-    t->equal(yaml_error("- a\nb: c\n"), "line 2, column 1: unexpected content: it isn't part of the value above (check its indentation), and a new document starts with '---'");
-    t->equal(yaml_error("a: <<\n<<: 1\n"), "line 2, column 5: a merge key (<<) takes a mapping, or a sequence of mappings");
+    t->equal(yaml_error("- a\nb: c\n"),
+        "line 2, column 1: unexpected content: it isn't part of the value above (check its indentation), and a new document starts with '---'");
+    t->equal(yaml_error("a: <<\n<<: 1\n"),
+        "line 2, column 5: a merge key (<<) takes a mapping, or a sequence of mappings");
     // Columns count characters, not bytes.
     t->equal(yaml_error("ключ: [1\n"), "line 1, column 7: this '[' isn't closed with ']'");
 }
@@ -349,14 +364,17 @@ function test_encode_block_layout(Test t): void {
 
 function test_encode_quotes_what_would_read_as_something_else(Test t): void {
     Node node = Node::sequence();
-    foreach (["true", "null", "42", "3.8", "0x1F", ".inf", "yes", "No", "on", "OFF", "y", "~", "", " padded", "trailing ", "a: b", "a #b", "-dash", "*star", "&amp", "!bang", "'quote", "[x", "1st", "<<"] as text) {
+    foreach (["true", "null", "42", "3.8", "0x1F", ".inf", "yes", "No", "on", "OFF", "y", "~", "", " padded",
+        "trailing ", "a: b", "a #b", "-dash", "*star", "&amp", "!bang", "'quote", "[x", "1st", "<<"] as text) {
         node->add(Node::fromString(text));
     }
-    t->equal(yaml_encode(node), "- \"true\"\n- \"null\"\n- \"42\"\n- \"3.8\"\n- \"0x1F\"\n- \".inf\"\n- \"yes\"\n- \"No\"\n- \"on\"\n- \"OFF\"\n- \"y\"\n- \"~\"\n- \"\"\n- \" padded\"\n- \"trailing \"\n- \"a: b\"\n- \"a #b\"\n- \"-dash\"\n- \"*star\"\n- \"&amp\"\n- \"!bang\"\n- \"'quote\"\n- \"[x\"\n- \"1st\"\n- \"<<\"\n");
+    t->equal(yaml_encode(node),
+        "- \"true\"\n- \"null\"\n- \"42\"\n- \"3.8\"\n- \"0x1F\"\n- \".inf\"\n- \"yes\"\n- \"No\"\n- \"on\"\n- \"OFF\"\n- \"y\"\n- \"~\"\n- \"\"\n- \" padded\"\n- \"trailing \"\n- \"a: b\"\n- \"a #b\"\n- \"-dash\"\n- \"*star\"\n- \"&amp\"\n- \"!bang\"\n- \"'quote\"\n- \"[x\"\n- \"1st\"\n- \"<<\"\n");
     // Plain where nothing else could be meant.
     t->equal(rewritten("[hello world, a:b, x#y, ünïcode, http://example.com:80/x, a,b]"),
         "- hello world\n- a:b\n- x#y\n- ünïcode\n- http://example.com:80/x\n- a\n- b\n");
-    t->equal(rewritten("\"1\": one\n\"true\": two\nplain key: three\n"), "\"1\": one\n\"true\": two\nplain key: three\n");
+    t->equal(rewritten("\"1\": one\n\"true\": two\nplain key: three\n"),
+        "\"1\": one\n\"true\": two\nplain key: three\n");
 }
 
 function test_encode_escapes(Test t): void {
@@ -366,7 +384,8 @@ function test_encode_escapes(Test t): void {
         ->set("separators", Node::fromString("x\u{2028}y\u{85}z\u{feff}"))
         ->set("quotes", Node::fromString("say \"hi\" \\ bye"));
     string text = yaml_encode(node);
-    t->equal(text, "tab: \"a\\tb\"\ncontrols: \"bell\\x07 cr\\r\"\nseparators: \"x\\Ly\\Nz\\uFEFF\"\nquotes: say \"hi\" \\ bye\n");
+    t->equal(text,
+        "tab: \"a\\tb\"\ncontrols: \"bell\\x07 cr\\r\"\nseparators: \"x\\Ly\\Nz\\uFEFF\"\nquotes: say \"hi\" \\ bye\n");
     t->equal(yaml_parse(text)->toJson(), node->toJson());
 }
 
@@ -383,7 +402,8 @@ function test_encode_literal_blocks(Test t): void {
     t->equal(yaml_encode(Node::mapping()->set("keep", Node::fromString("one\n\n\n"))), "keep: |+\n  one\n\n\n");
     t->equal(yaml_encode(Node::mapping()->set("gap", Node::fromString("a\n\nb\n"))), "gap: |\n  a\n\n  b\n");
     // A first line starting with a space says its indentation.
-    t->equal(yaml_encode(Node::mapping()->set("code", Node::fromString("  indented\nnot\n"))), "code: |2\n    indented\n  not\n");
+    t->equal(yaml_encode(Node::mapping()->set("code", Node::fromString("  indented\nnot\n"))),
+        "code: |2\n    indented\n  not\n");
     t->equal(yaml_encode(Node::sequence()->add(Node::fromString("x\ny\n"))), "- |\n  x\n  y\n");
     t->equal(yaml_encode(Node::fromString("top\nlevel\n")), "|\n  top\n  level\n");
     // Not as blocks: only line breaks, a whitespace-only line, or a carriage return.
@@ -399,11 +419,13 @@ function test_encode_literal_blocks(Test t): void {
 
 function test_encode_tags_and_aliases(Test t): void {
     // An application's tags are kept; standard ones, which the type says, aren't.
-    t->equal(rewritten("a: !Ref Thing\nb: !!str 42\nc: !Sub [x]\nd: !!int '7'\n"), "a: !Ref Thing\nb: \"42\"\nc: !Sub\n  - x\nd: 7\n");
+    t->equal(rewritten("a: !Ref Thing\nb: !!str 42\nc: !Sub [x]\nd: !!int '7'\n"),
+        "a: !Ref Thing\nb: \"42\"\nc: !Sub\n  - x\nd: 7\n");
     t->equal(rewritten("- !Pair {a: 1}\n"), "- !Pair\n  a: 1\n");
     // Aliases are written out in full; merged keys are plain keys. (y is
     // quoted: YAML 1.1 reads it as true.)
-    t->equal(rewritten("base: &b {x: 1}\ncopy: *b\nmerged:\n  <<: *b\n  y: 2\n"), "base:\n  x: 1\ncopy:\n  x: 1\nmerged:\n  \"y\": 2\n  x: 1\n");
+    t->equal(rewritten("base: &b {x: 1}\ncopy: *b\nmerged:\n  <<: *b\n  y: 2\n"),
+        "base:\n  x: 1\ncopy:\n  x: 1\nmerged:\n  \"y\": 2\n  x: 1\n");
 }
 
 function test_build_and_change_documents(Test t): void {
@@ -414,7 +436,8 @@ function test_build_and_change_documents(Test t): void {
         ->set("debug", Node::fromBool(false))
         ->set("owner", Node::null())
         ->set("hosts", Node::sequence()->add(Node::fromString("a.example"))->add(Node::fromString("b.example")));
-    t->equal(yaml_encode(config), "name: app\nport: 8080\nratio: 0.5\ndebug: false\nowner: null\nhosts:\n  - a.example\n  - b.example\n");
+    t->equal(yaml_encode(config),
+        "name: app\nport: 8080\nratio: 0.5\ndebug: false\nowner: null\nhosts:\n  - a.example\n  - b.example\n");
     // Setting an existing key keeps its place; removing one takes it away.
     config->set("port", Node::fromInt(9090));
     t->isTrue(config->remove("owner"));
@@ -431,7 +454,8 @@ function test_edit_a_parsed_file(Test t): void {
     Node compose = yaml_parse("version: '3.8'\nservices:\n  web:\n    image: nginx:1.25\n    ports:\n      - \"80:80\"\n");
     compose->find("services.web")->set("image", Node::fromString("nginx:1.27"));
     compose->find("services.web.ports")->add(Node::fromString("443:443"));
-    t->equal(yaml_encode(compose), "version: \"3.8\"\nservices:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"80:80\"\n      - \"443:443\"\n");
+    t->equal(yaml_encode(compose),
+        "version: \"3.8\"\nservices:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"80:80\"\n      - \"443:443\"\n");
 }
 
 function test_encode_all_and_json_to_yaml(Test t): void {

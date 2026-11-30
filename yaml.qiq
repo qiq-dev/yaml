@@ -304,7 +304,8 @@ final class Node {
     }
 
     private function wrong(string expected): YamlException {
-        return new YamlException(f"expected {expected}, found {this->describe()}", this->lineNumber, this->columnNumber);
+        return new YamlException(f"expected {expected}, found {this->describe()}", this->lineNumber,
+            this->columnNumber);
     }
 
     // --- Scalars
@@ -396,7 +397,8 @@ final class Node {
             throw this->wrong("a sequence");
         }
         if (index < 0 || index >= len(this->children)) {
-            throw new YamlException(f"the sequence has {len(this->children)} items, so it has no item {index}", this->lineNumber, this->columnNumber);
+            throw new YamlException(f"the sequence has {len(this->children)} items, so it has no item {index}",
+                this->lineNumber, this->columnNumber);
         }
         return this->children[index];
     }
@@ -504,7 +506,8 @@ final class Node {
                 array_push(out, to_string(this->whole));
             case NodeType::Float:
                 if (this->real != this->real || this->real == 1.0 / 0.0 || this->real == -1.0 / 0.0) {
-                    throw new YamlException(f"{this->written} can't be written as JSON", this->lineNumber, this->columnNumber);
+                    throw new YamlException(f"{this->written} can't be written as JSON", this->lineNumber,
+                        this->columnNumber);
                 }
                 array_push(out, json_encode(this->real));
             case NodeType::String:
@@ -549,7 +552,8 @@ function yaml_parse(string text): Node {
         return Node::__null("", 1, 1);
     }
     if (len(documents) > 1) {
-        throw new YamlException(f"the text holds {len(documents)} documents; read them with yaml_parse_all", documents[1]->line(), documents[1]->column());
+        throw new YamlException(f"the text holds {len(documents)} documents; read them with yaml_parse_all",
+            documents[1]->line(), documents[1]->column());
     }
     return documents[0];
 }
@@ -803,7 +807,8 @@ private final class Parser {
     }
 
     private function atMarker(int c): bool {
-        return this->column() == 0 && this->at(0) == c && this->at(1) == c && this->at(2) == c && self::whiteOrEnd(this->at(3));
+        return this->column() == 0 && this->at(0) == c && this->at(1) == c && this->at(2) == c
+            && self::whiteOrEnd(this->at(3));
     }
 
     private function atDocumentStart(): bool {
@@ -1120,18 +1125,21 @@ private final class Parser {
             if (value->type() == NodeType::Sequence) {
                 foreach (value->items() as item) {
                     if (item->type() != NodeType::Mapping) {
-                        throw new YamlException("a merge key (<<) takes a mapping, or a sequence of mappings", item->line(), item->column());
+                        throw new YamlException("a merge key (<<) takes a mapping, or a sequence of mappings",
+                            item->line(), item->column());
                     }
                     array_push(merges, item);
                 }
                 return;
             }
-            throw new YamlException("a merge key (<<) takes a mapping, or a sequence of mappings", value->line(), value->column());
+            throw new YamlException("a merge key (<<) takes a mapping, or a sequence of mappings", value->line(),
+                value->column());
         }
         string name = key->text() ?? "";
         if (mapping->has(name)) {
             Node first = mapping->get(name);
-            throw new YamlException(f"duplicate key \"{name}\" (its first value is at line {first->line()})", key->line(), key->column());
+            throw new YamlException(f"duplicate key \"{name}\" (its first value is at line {first->line()})",
+                key->line(), key->column());
         }
         mapping->__set(name, value);
     }
@@ -1446,9 +1454,11 @@ private final class Parser {
         } else if (code < 2048) {
             array_push(bytes, to_byte(192 | (code >> 6)), to_byte(128 | (code & 63)));
         } else if (code < 65536) {
-            array_push(bytes, to_byte(224 | (code >> 12)), to_byte(128 | ((code >> 6) & 63)), to_byte(128 | (code & 63)));
+            array_push(bytes, to_byte(224 | (code >> 12)), to_byte(128 | ((code >> 6) & 63)),
+                to_byte(128 | (code & 63)));
         } else {
-            array_push(bytes, to_byte(240 | (code >> 18)), to_byte(128 | ((code >> 12) & 63)), to_byte(128 | ((code >> 6) & 63)), to_byte(128 | (code & 63)));
+            array_push(bytes, to_byte(240 | (code >> 18)), to_byte(128 | ((code >> 12) & 63)),
+                to_byte(128 | ((code >> 6) & 63)), to_byte(128 | (code & 63)));
         }
         return bytes_to_string(bytes);
     }
@@ -1611,7 +1621,8 @@ private final class Parser {
         (string anchor, string tag) = this->properties();
         this->skipToContent(false);
         int c = this->at(0);
-        if ((anchor != null || tag != null) && (c == self::COMMA || c == self::RBRACKET || c == self::RBRACE || c == self::COLON)) {
+        if ((anchor != null || tag != null)
+            && (c == self::COMMA || c == self::RBRACKET || c == self::RBRACE || c == self::COLON)) {
             this->wasJsonLike = false;
             return this->finish(Node::__plain("", line, column), anchor, tag);
         }
@@ -1673,7 +1684,8 @@ private final class Parser {
                 this->advance();
                 Node pair = Node::__mapping(itemLine, itemColumn);
                 Node[] merges = [];
-                this->entry(pair, this->key(item, null, null, itemLine, itemColumn), this->flowValue(itemLine, itemColumn), merges);
+                this->entry(pair, this->key(item, null, null, itemLine, itemColumn),
+                    this->flowValue(itemLine, itemColumn), merges);
                 this->merge(pair, merges);
                 item = pair;
                 this->skipToContent(false);
@@ -1798,9 +1810,11 @@ private final class Parser {
         if (name == "tag:yaml.org,2002:seq" || name == "tag:yaml.org,2002:map") {
             NodeType wanted = name == "tag:yaml.org,2002:seq" ? NodeType::Sequence : NodeType::Mapping;
             if (node->__isPlain() && node->text() == "") {
-                result = wanted == NodeType::Sequence ? Node::__sequence(node->line(), node->column()) : Node::__mapping(node->line(), node->column());
+                result = wanted == NodeType::Sequence ? Node::__sequence(node->line(),
+                    node->column()): Node::__mapping(node->line(), node->column());
             } else if (node->type() != wanted) {
-                throw new YamlException(f"{tag} needs a {wanted == NodeType::Sequence ? "sequence" : "mapping"}", node->line(), node->column());
+                throw new YamlException(f"{tag} needs a {wanted == NodeType::Sequence ? "sequence" : "mapping"}",
+                    node->line(), node->column());
             }
         } else if (str_starts_with(name, "tag:yaml.org,2002:") || name == "!") {
             if (!node->isScalar()) {
@@ -1825,7 +1839,8 @@ private final class Parser {
         string text = node->text();
         int line = node->line();
         int column = node->column();
-        if (name == "!" || name == "tag:yaml.org,2002:str" || name == "tag:yaml.org,2002:binary" || name == "tag:yaml.org,2002:timestamp") {
+        if (name == "!" || name == "tag:yaml.org,2002:str" || name == "tag:yaml.org,2002:binary"
+            || name == "tag:yaml.org,2002:timestamp") {
             return Node::__string(text, line, column);
         }
         if (name == "tag:yaml.org,2002:null") {
@@ -1919,7 +1934,8 @@ private function plain_is_safe(string text): bool {
             return false;
         }
         // U+0085, U+2028, U+2029 (line breaks to YAML 1.1), and U+FEFF.
-        if ((c == 194 && next == 133) || (c == 226 && next == 128 && index + 2 < count && (bytes[index + 2] == 168 || bytes[index + 2] == 169))
+        if ((c == 194 && next == 133)
+            || (c == 226 && next == 128 && index + 2 < count && (bytes[index + 2] == 168 || bytes[index + 2] == 169))
             || (c == 239 && next == 187)) {
             return false;
         }
@@ -2131,7 +2147,8 @@ private final class Writer {
                 }
                 // A first line starting with a space needs the indentation
                 // said, as it can't be worked out from that line.
-                string header = "|" + (str_starts_with(lines[0], " ") ? "2" : "") + (breaks == 0 ? "-" : breaks > 1 ? "+" : "");
+                string header = "|" + (str_starts_with(lines[0], " ") ? "2" : "")
+                    + (breaks == 0 ? "-" : breaks > 1 ? "+" : "");
                 this->put(lead + header + "\n");
                 string indentation = str_repeat(" ", contentIndent);
                 foreach (lines as line) {
