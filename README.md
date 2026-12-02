@@ -99,7 +99,7 @@ Node config = Node::mapping()
     ->set("name", Node::fromString("app"))
     ->set("port", Node::fromInt(8080))
     ->set("hosts", Node::sequence()->add(Node::fromString("a.example"))->add(Node::fromString("b.example")));
-print(yaml_encode(config));
+println(yaml_encode(config));
 ```
 
 ```yaml
